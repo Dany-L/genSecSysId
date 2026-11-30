@@ -1,0 +1,69 @@
+# Softening Duffing oscillator, regional certificate, interior-point method.
+#
+# Reproduces the training of the best regional model so far, run 3915a97b4fcd4c91a8101da09ccba3ce
+# (experiment duffing-soft-12, sweep task 19, seed 4):
+#   identity init + D21 bootstrap, log-det barrier 1e-3 decayed x0.1 at every LR drop,
+#   per-step repair/rollback, MaxS after every epoch whose training rollout violates the
+#   input condition, separate diverging steps (MSE), model selection on the converging
+#   validation loss, MaxS certificate of the final model.
+#
+# The other arms of the comparison from the same file (init as in duffing-soft-12; with the
+# regional stds the global identity draw has no feasible D21):
+#   global baseline : --set model.certificate=global init.identity.b2_std=0.01 init.identity.c2_std=0.01
+#   unconstrained   : --set model.certificate=none train.method=direct init.identity.c2_std=0.1
+data:
+  path: ~/genSecSysId-Data/data/Duffing/id
+  inputs: [u]
+  outputs: [q]
+  normalization: scale_only
+  sampling_time: 0.05
+  sequence_length: 700
+  stride: 500
+  batch_size: 32
+  washout: 500
+  diverging: true
+  diverging_batch_size: 1
+  diverging_weight: 1.0
+  diverging_loss: mse
+  diverging_steps: separate
+
+model:
+  type: drn
+  certificate: regional
+  nx: 2
+  nz: 24
+  alpha: {init: 0.9999, trainable: true}
+  s: {init: 1.0, trainable: true}
+
+init:
+  method: identity
+  identity: {a_scale: 1.0, b2_std: 0.1, c2_std: 1.0, d21_std: 1.0, bootstrap: true}
+
+train:
+  method: interior_point
+  epochs: 1000
+  lr: 5.0e-3
+  weight_decay: 1.0e-5
+  grad_clip: 1.0
+  lr_patience: 100
+  lr_factor: 0.25
+  min_lr: 0.0
+  early_stopping_patience: 1000
+  monitor: conv
+  interior_point: {barrier_weight: 1.0e-3, barrier_decay: 0.1, min_barrier_weight: 1.0e-7}
+
+evaluation:
+  padding: 500
+  eps: 0.1
+  factors: [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0]
+  n_verification: 20
+  true_dynamics: null      # duffing: also simulate the true system in the input sweep
+
+mlflow:
+  enabled: true
+  tracking_uri: null       # e.g. http://mlflowui.informatik.uni-stuttgart.de/
+  experiment: duffing
+
+seed: 4
+device: cpu
+output_dir: ~/genSecSysId-Data/runs

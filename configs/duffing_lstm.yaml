@@ -1,0 +1,42 @@
+# Softening Duffing oscillator, LSTM baseline (settings of the duffing-soft-12 LSTM runs).
+data:
+  path: ~/genSecSysId-Data/data/Duffing/id
+  inputs: [u]
+  outputs: [q]
+  normalization: scale_only
+  sequence_length: 700
+  stride: 500
+  batch_size: 32
+  washout: 500
+  diverging: true
+  diverging_batch_size: 1
+  diverging_loss: mse
+  diverging_steps: separate
+
+model:
+  type: lstm
+  hidden_size: 32
+  num_layers: 2
+
+init:
+  method: random
+
+train:
+  method: direct
+  epochs: 1000
+  lr: 5.0e-3
+  weight_decay: 1.0e-5
+  grad_clip: 1.0
+  lr_patience: 100
+  lr_factor: 0.25
+  min_lr: 0.0
+  early_stopping_patience: 1000
+  monitor: conv
+
+mlflow:
+  enabled: true
+  experiment: duffing
+
+seed: 0
+device: cpu
+output_dir: ~/genSecSysId-Data/runs

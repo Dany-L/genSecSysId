@@ -1,0 +1,146 @@
+"""One training run: data, model, initialization, training, evaluation, artifacts."""
+
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import torch
+import yaml
+
+from ..config import Config
+from ..data import Normalizer, Split, load_dataset, max_input_norm, save_json
+from ..models import DirectDRN, FreeDRN, LmiDRN, build_model, save_model
+from .init import bootstrap, esn_init, identity_init
+from .trainer import Tracker, flatten, fit, validate
+
+logger = logging.getLogger(__name__)
+
+
+def seed_everything(seed: int) -> None:
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+
+
+def initialize(model, cfg: Config, data: Dict[str, Split], normalizer: Normalizer
+               ) -> Dict[str, Any]:
+    """Apply ``init.method`` to ``model`` in place; returns a summary."""
+    method = cfg.init.method
+    if method == "identity":
+        if not isinstance(model, FreeDRN):
+            raise ValueError("init.method 'identity' needs a free-matrix DRN "
+                             "(certificate 'none' or train.method 'interior_point')")
+        identity_init(model, cfg.init.identity, normalizer, cfg.data.sampling_time)
+        info: Dict[str, Any] = {"method": "identity"}
+        if isinstance(model, LmiDRN) and cfg.init.identity.bootstrap:
+            info.update(bootstrap(model))
+        if isinstance(model, LmiDRN) and not model.check_constraints():
+            raise RuntimeError("the initial parameters violate the LMIs; the interior-point "
+                               "method needs a feasible start (enable init.identity.bootstrap)")
+        return info
+    if method == "esn":
+        if not isinstance(model, (DirectDRN, FreeDRN)) or isinstance(model, LmiDRN):
+            raise ValueError("init.method 'esn' applies to the direct parametrization and "
+                             "the unconstrained DRN")
+        e = cfg.init.esn
+        info = esn_init(model, data["train"].conv, cfg.data.washout, data["validation"].conv,
+                        e.restarts, e.ridge, e.scale, cfg.seed)
+        return {"method": "esn", **info}
+    if isinstance(model, (DirectDRN, FreeDRN)) and not isinstance(model, LmiDRN):
+        model.sample_free_parameters(scale=0.1)
+    return {"method": "random"}
+
+
+def arm(cfg: Config) -> str:
+    """One label per compared model: regional-ip, regional-direct, global-ip, global-direct,
+    none, lstm."""
+    if cfg.model.type == "lstm":
+        return "lstm"
+    if cfg.model.certificate == "none":
+        return "none"
+    method = "ip" if cfg.train.method == "interior_point" else "direct"
+    return f"{cfg.model.certificate}-{method}"
+
+
+def run_params(cfg: Config) -> Dict[str, Any]:
+    """The config entries that matter for this arm (the full config is ``config.yaml``)."""
+    d = cfg.to_dict()
+    data = {k: v for k, v in d["data"].items()
+            if cfg.data.diverging or not k.startswith("diverging_")}
+    m = d["model"]
+    if cfg.model.type == "lstm":
+        model = {"type": m["type"], "hidden_size": m["hidden_size"], "num_layers": m["num_layers"]}
+    else:
+        keys = ["type", "certificate", "nx", "nz"]
+        if cfg.model.certificate != "none":
+            keys += ["alpha", "s"] + (["eps"] if cfg.train.method == "direct" else [])
+        model = {k: m[k] for k in keys}
+    init = {"method": cfg.init.method}
+    if cfg.init.method in ("esn", "identity"):
+        init[cfg.init.method] = d["init"][cfg.init.method]
+    train = {k: v for k, v in d["train"].items() if k != "interior_point"}
+    out = {"data": data, "model": model, "init": init, "train": train, "seed": cfg.seed,
+           "evaluation": {k: v for k, v in d["evaluation"].items() if k != "enabled"}}
+    if cfg.model.type == "drn" and cfg.model.certificate != "none":
+        if cfg.train.method == "interior_point":
+            train["interior_point"] = d["train"]["interior_point"]
+        else:
+            out["regularization"] = d["regularization"]
+    return flatten(out)
+
+
+def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = True
+        ) -> Dict[str, Any]:
+    """Train one model per ``cfg``; with ``evaluate`` also run the test evaluation."""
+    from ..evaluation import evaluate_all
+
+    seed_everything(cfg.seed)
+    dc = cfg.data
+    raw = load_dataset(dc.path, dc.inputs, dc.outputs, dc.diverging)
+    norm = Normalizer(dc.normalization).fit(raw["train"].conv)
+    data = {k: Split(norm.apply(v.conv), norm.apply(v.div)) for k, v in raw.items()}
+    nu, ny = len(dc.inputs), len(dc.outputs)
+    model = build_model(cfg, nu, ny, max_input_norm(data["train"].conv))
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    certificate = cfg.model.certificate if cfg.model.type == "drn" else "none"
+    name = cfg.mlflow.run_name or f"{cfg.model.type}-{certificate}-{cfg.train.method}-{stamp}"
+    tags = {"arm": arm(cfg), "model.type": cfg.model.type, "model.certificate": certificate,
+            "train.method": cfg.train.method, **(tags or {})}
+    tracker = Tracker(cfg, tags)
+    out_dir = Path(cfg.output_dir).expanduser() / (tracker.run_id or name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    status = "FAILED"
+    try:
+        tracker.params(run_params(cfg))
+        tracker.params({"model.trainable_parameters": sum(
+            p.numel() for p in model.parameters() if p.requires_grad)})
+        init_info = initialize(model, cfg, data, norm)  # on the CPU (SDPs, ridge readout)
+        model.to(cfg.device)
+        init_eval = validate(model, data["validation"], dc.washout, cfg.device)
+        tracker.metrics({f"val/{k}": v for k, v in init_eval.items()}, step=0)
+        logger.info("initial validation: %s", init_eval)
+
+        result = fit(model, cfg, data["train"], data["validation"], tracker)
+        final = dict(result["fit"])
+        if result["interior_point"] is not None:
+            final.update(result["interior_point"].finalize())
+        tracker.metrics(final)
+
+        model.cpu()
+        save_model(out_dir / "model.pt", model, cfg, norm, nu, ny)
+        (out_dir / "config.yaml").write_text(yaml.safe_dump(cfg.to_dict(), sort_keys=False))
+        save_json({"init": init_info, "final": final, "history": result["history"]},
+                  out_dir / "results.json")
+        tracker.artifacts(out_dir)
+
+        evaluate = evaluate and cfg.evaluation.enabled
+        metrics = evaluate_all(model, norm, cfg, out_dir, tracker) if evaluate else {}
+        status = "FINISHED"
+    finally:
+        tracker.end(status)
+    return {"metrics": metrics, "final": final, "init": init_info, "out_dir": str(out_dir),
+            "model": model, "normalizer": norm, "run_id": tracker.run_id, **result}

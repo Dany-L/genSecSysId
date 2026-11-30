@@ -1,0 +1,22 @@
+{
+  "method": "scale_only",
+  "feature_range": [
+    -1,
+    1
+  ],
+  "is_fitted": true,
+  "input_std": [
+    [
+      [
+        0.19058718764118723
+      ]
+    ]
+  ],
+  "output_std": [
+    [
+      [
+        0.14378139374060836
+      ]
+    ]
+  ]
+}

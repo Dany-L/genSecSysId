@@ -1,0 +1,61 @@
+# Softening Duffing oscillator, regional certificate, direct parametrization.
+#
+# (A, B, B2, C2, D21) = Γ(θ̂) satisfies the certificate for every θ̂, so training is plain
+# Adam: no barrier, repair, rollback or SDP. Initialized as an echo state network.
+#   global certificate: --set model.certificate=global
+data:
+  path: ~/genSecSysId-Data/data/Duffing/id
+  inputs: [u]
+  outputs: [q]
+  normalization: scale_only
+  sampling_time: 0.05
+  sequence_length: 700
+  stride: 500
+  batch_size: 32
+  washout: 500
+  diverging: true
+  diverging_batch_size: 8
+  diverging_weight: 1.0
+  diverging_loss: relative     # Σ‖ŷ-y‖²/Σ‖y‖² per trajectory; mse lets them swamp the fit
+  diverging_steps: joint
+
+model:
+  type: drn
+  certificate: regional
+  nx: 2
+  nz: 20
+  alpha: {init: 0.996, trainable: true}
+  s: {init: max_input, trainable: true}
+
+init:
+  method: esn
+  esn: {restarts: 20, ridge: 1.0e-8, scale: [0.01, 1.0]}
+
+regularization:
+  form: inverse_square         # inverse_square | neg_log
+  input: {measure: s, weight: 0.0}         # s | sigma | mean_radius
+  output: {measure: trace, weight: 0.0}    # trace | min_eig | det
+
+train:
+  method: direct
+  epochs: 500
+  lr: 1.0e-3
+  grad_clip: 1.0
+  lr_patience: 20
+  lr_factor: 0.5
+  early_stopping_patience: 100
+  monitor: total
+
+evaluation:
+  padding: 500
+  eps: 0.1
+  factors: [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0]
+  n_verification: 20
+
+mlflow:
+  enabled: true
+  experiment: duffing
+
+seed: 0
+device: cpu
+output_dir: ~/genSecSysId-Data/runs
