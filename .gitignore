@@ -215,7 +215,7 @@ __marimo__/
 # ============================================================================
 # Project-specific: Data Files
 # ============================================================================
-python/data/**/
+/data/**/
 # Optionally keep directory structure with .gitkeep files
 !**/data/.gitkeep
 !**/data/prepared/.gitkeep
@@ -237,7 +237,7 @@ python/data/**/
 # Machine Learning:  & Checkpoints
 # ============================================================================
 # models/
-python/models
+/models/
 mlruns/
 mlartifacts/
 .mlruns/
@@ -325,6 +325,12 @@ mlruns_backup
 .claude
 CLAUDE.md
 **/results/*
-!python/results/hyperparameter_config.yaml
+!results/hyperparameter_config.yaml
 figs
 
+
+# stale MLflow store that lived at the repo root before python/ moved up (2026-11-30)
+mlruns_stale_root/
+
+# test fixtures (a checkpoint and normalizer of a reference run) despite *.pt / normalizer.json
+!tests/resources/**

@@ -1,0 +1,23 @@
+# The Duffing comparison: regional (interior point and direct), global, unconstrained, LSTM.
+#
+#   bash slurm/submit_sweep.sh configs/sweep_duffing.yaml          # SLURM array job
+#   python scripts/sweep.py --sweep-config configs/sweep_duffing.yaml --task-id 0
+#
+# Groups are concatenated, not multiplied. Keys are dotted config paths; base_config is
+# relative to this file and can be set per group.
+sweep_name: duffing
+base_config: duffing_interior_point.yaml
+n_seeds: 5
+
+search_space:
+  - model.certificate: [regional]                  # interior point (run 3915a97b)
+  - model.certificate: [global]                    # baseline; init as in duffing-soft-12
+    init.identity.b2_std: [0.01]
+    init.identity.c2_std: [0.01]
+  - model.certificate: [none]                      # unconstrained DRN
+    train.method: [direct]
+    init.identity.c2_std: [0.1]
+  - base_config: duffing_direct.yaml               # direct parametrization
+    model.certificate: [regional]
+  - base_config: duffing_lstm.yaml
+    train.lr: [0.005]

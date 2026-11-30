@@ -1,0 +1,284 @@
+"""Experiment configuration.
+
+A YAML file maps one-to-one onto these dataclasses. Unknown keys are an error, so a typo or
+a stale key cannot silently become a no-op. Runs trained before the merge with ``regstab``
+carry a different config layout; :mod:`sysid.legacy` converts those for evaluation.
+
+Model arms (``model.type`` / ``model.certificate`` / ``train.method``):
+
+=========================  ==============  =========================================
+arm                        certificate     training
+=========================  ==============  =========================================
+regional, direct           ``regional``    ``direct``: Γ(θ̂), unconstrained Adam
+regional, interior point   ``regional``    ``interior_point``: barrier + repair + MaxS
+global (baseline)          ``global``      ``direct`` or ``interior_point``
+unconstrained              ``none``        free matrices, plain Adam
+LSTM                       --              ``model.type: lstm``
+=========================  ==============  =========================================
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import typing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
+
+import yaml
+
+MODEL_TYPES = ("drn", "lstm")
+CERTIFICATES = ("regional", "global", "none")
+TRAIN_METHODS = ("direct", "interior_point")
+INIT_METHODS = ("esn", "identity", "random")
+
+
+@dataclass
+class DataConfig:
+    path: str = ""
+    inputs: List[str] = field(default_factory=lambda: ["u"])
+    outputs: List[str] = field(default_factory=lambda: ["y"])
+    normalization: str = "scale_only"  # scale_only | standard | none
+    sampling_time: float = 0.05  # identity init (Euler A, B) and evaluation excitation
+    sequence_length: Optional[int] = None  # training windows; None = full trajectories
+    stride: Optional[int] = None  # None = sequence_length
+    batch_size: int = 32
+    washout: int = 0  # steps excluded from the converging loss (unknown x0)
+    diverging: bool = False  # also train on <split>_div (x0 = 0, no washout)
+    diverging_batch_size: int = 8
+    diverging_weight: float = 1.0
+    diverging_loss: str = "relative"  # relative (Σ‖ŷ-y‖²/Σ‖y‖² per trajectory) | mse
+    # joint: a random diverging minibatch is added to the loss of every converging step.
+    # separate: after the converging pass, one optimizer step per diverging minibatch.
+    diverging_steps: str = "joint"
+
+
+@dataclass
+class ScalarParam:
+    init: Union[float, str] = 1.0  # a number, or "max_input" for s (max ‖u_k‖ in train)
+    trainable: bool = True
+
+
+@dataclass
+class ModelConfig:
+    type: str = "drn"  # drn | lstm
+    certificate: str = "regional"  # regional | global | none (drn only)
+    nx: int = 2
+    nz: int = 20
+    alpha: ScalarParam = field(default_factory=lambda: ScalarParam(0.99, True))
+    s: ScalarParam = field(default_factory=lambda: ScalarParam("max_input", True))
+    eps: float = 1e-6  # Cayley margin (direct parametrization)
+    hidden_size: int = 32  # lstm
+    num_layers: int = 1  # lstm
+
+
+@dataclass
+class EsnInit:
+    restarts: int = 10
+    ridge: float = 1e-8  # relative to the state energy
+    scale: Union[float, List[float]] = field(default_factory=lambda: [0.01, 1.0])
+
+
+@dataclass
+class IdentityInit:
+    """Identity initialization (free matrices), see :func:`sysid.training.init.identity_init`."""
+
+    a_scale: float = 1.0  # last row of the continuous-time companion A is -a_scale * U(0, 1)
+    b2_std: float = 0.1
+    c2_std: float = 1.0
+    d21_std: float = 1.0
+    # interior point: if the draw violates the LMIs, solve MaxS with D21 free
+    bootstrap: bool = True
+
+
+@dataclass
+class InitConfig:
+    method: str = "esn"  # esn | identity | random
+    esn: EsnInit = field(default_factory=EsnInit)
+    identity: IdentityInit = field(default_factory=IdentityInit)
+
+
+@dataclass
+class RegTerm:
+    measure: str
+    weight: float = 0.0
+
+
+@dataclass
+class RegularizationConfig:
+    """Size penalties on the certificate (direct parametrization only)."""
+
+    form: str = "inverse_square"  # inverse_square | neg_log
+    input: RegTerm = field(default_factory=lambda: RegTerm("s"))
+    output: RegTerm = field(default_factory=lambda: RegTerm("trace"))
+
+
+@dataclass
+class InteriorPointConfig:
+    """Log-det barrier schedule of the interior-point method."""
+
+    barrier_weight: float = 1e-3
+    barrier_decay: float = 0.1  # multiplies the weight whenever the learning rate drops
+    min_barrier_weight: float = 1e-7  # training stops once the weight reaches it
+
+
+@dataclass
+class TrainConfig:
+    method: str = "direct"  # direct | interior_point
+    epochs: int = 500
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    grad_clip: Optional[float] = 1.0
+    lr_patience: int = 20
+    lr_factor: float = 0.5
+    min_lr: float = 1e-6
+    early_stopping_patience: int = 100
+    # Validation quantity that drives the LR schedule and the best checkpoint:
+    # conv = converging MSE only; total = conv + diverging_weight·div loss + size penalties.
+    monitor: str = "total"
+    interior_point: InteriorPointConfig = field(default_factory=InteriorPointConfig)
+
+
+@dataclass
+class EvalConfig:
+    """Evaluation after training (and by ``scripts/evaluate.py``)."""
+
+    enabled: bool = True
+    padding: int = 500  # zero-input steps appended before classifying converged/diverged
+    eps: float = 0.1  # converged: ‖x_N‖ ≤ eps (state-space models) or ‖ŷ_N‖ ≤ eps (LSTM)
+    factors: List[float] = field(
+        default_factory=lambda: [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0])
+    n_verification: int = 20  # trajectories per factor in the violation sweeps
+    true_dynamics: Optional[str] = None  # duffing | one_d: ground truth for the sweeps
+
+
+@dataclass
+class MlflowConfig:
+    enabled: bool = True
+    tracking_uri: Optional[str] = None
+    experiment: str = "sysid"
+    run_name: Optional[str] = None
+
+
+@dataclass
+class Config:
+    data: DataConfig = field(default_factory=DataConfig)
+    model: ModelConfig = field(default_factory=ModelConfig)
+    init: InitConfig = field(default_factory=InitConfig)
+    regularization: RegularizationConfig = field(default_factory=RegularizationConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    evaluation: EvalConfig = field(default_factory=EvalConfig)
+    mlflow: MlflowConfig = field(default_factory=MlflowConfig)
+    seed: int = 0
+    device: str = "cpu"
+    output_dir: str = "outputs"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    def validate(self) -> "Config":
+        m, t, d = self.model, self.train, self.data
+        _choice("model.type", m.type, MODEL_TYPES)
+        _choice("model.certificate", m.certificate, CERTIFICATES)
+        _choice("train.method", t.method, TRAIN_METHODS)
+        _choice("init.method", self.init.method, INIT_METHODS)
+        _choice("train.monitor", t.monitor, ("conv", "total"))
+        _choice("data.diverging_loss", d.diverging_loss, ("relative", "mse"))
+        _choice("data.diverging_steps", d.diverging_steps, ("joint", "separate"))
+        if m.type == "drn" and t.method == "interior_point":
+            if m.certificate == "none":
+                raise ValueError("train.method 'interior_point' needs a certificate "
+                                 "(regional or global); use 'direct' for certificate 'none'")
+            if self.init.method != "identity":
+                raise ValueError("train.method 'interior_point' starts from init.method "
+                                 "'identity' (the barrier needs a feasible start)")
+        if self.init.method == "identity" and m.type == "drn" and t.method == "direct" \
+                and m.certificate != "none":
+            raise ValueError("init.method 'identity' sets free matrices; the direct "
+                             "parametrization starts from 'esn' or 'random'")
+        if m.type == "lstm" and self.init.method != "random":
+            raise ValueError("model.type 'lstm' uses init.method 'random' (PyTorch's default)")
+        if d.sequence_length is not None and d.washout >= d.sequence_length:
+            raise ValueError(f"data.washout ({d.washout}) must be shorter than "
+                             f"data.sequence_length ({d.sequence_length}): nothing left to fit")
+        return self
+
+
+def _choice(name: str, value: str, options) -> None:
+    if value not in options:
+        raise ValueError(f"{name} must be one of {options}, got {value!r}")
+
+
+def _coerce(value: Any, hint: Any, where: str) -> Any:
+    """Convert numeric strings to the annotated type.
+
+    YAML 1.1 reads ``1e-3`` (no dot) as a string, which would otherwise reach the optimizer.
+    """
+    if not isinstance(value, str):
+        return value
+    args = typing.get_args(hint) or (hint,)
+    for t in (int, float):
+        if t in args:
+            try:
+                return t(value)
+            except ValueError:
+                pass
+    if str in args or Any in args:
+        return value
+    if float in args or int in args:
+        raise TypeError(f"{where}: expected a number, got {value!r}")
+    return value
+
+
+def _default(f: dataclasses.Field):
+    if f.default_factory is not dataclasses.MISSING:
+        return f.default_factory()
+    return None if f.default is dataclasses.MISSING else f.default
+
+
+def _build(cls, values: Any, where: str, base: Any = None):
+    """Build ``cls`` from a mapping. Keys that are not given keep the value of ``base``
+    (the enclosing default), so ``model: {s: {trainable: false}}`` keeps ``s.init``."""
+    if dataclasses.is_dataclass(values):
+        return values
+    if not isinstance(values, dict):
+        raise TypeError(f"{where}: expected a mapping, got {values!r}")
+    fields = {f.name: f for f in dataclasses.fields(cls)}
+    unknown = set(values) - set(fields)
+    if unknown:
+        raise ValueError(f"{where}: unknown key(s) {sorted(unknown)}; valid: {sorted(fields)}")
+    hints = typing.get_type_hints(cls)
+    kwargs = {}
+    for name, val in values.items():
+        sub = hints[name] if dataclasses.is_dataclass(hints[name]) else None
+        if sub:
+            sub_base = getattr(base, name) if base is not None else _default(fields[name])
+            kwargs[name] = _build(sub, val, f"{where}.{name}", sub_base)
+        else:
+            kwargs[name] = _coerce(val, hints[name], f"{where}.{name}")
+    if base is not None:
+        return dataclasses.replace(base, **kwargs)
+    return cls(**kwargs)
+
+
+def config_from_dict(d: Dict[str, Any]) -> Config:
+    return _build(Config, d or {}, "config").validate()
+
+
+def apply_overrides(d: Dict[str, Any], overrides: List[str]) -> Dict[str, Any]:
+    """Apply ``a.b.c=value`` overrides (value parsed as YAML) to a nested dict."""
+    for item in overrides or []:
+        key, sep, raw = item.partition("=")
+        if not sep:
+            raise ValueError(f"override {item!r} is not of the form key=value")
+        node = d
+        *parents, leaf = key.strip().split(".")
+        for p in parents:
+            node = node.setdefault(p, {})
+        node[leaf] = yaml.safe_load(raw)
+    return d
+
+
+def load_config(path: Union[str, Path], overrides: Optional[List[str]] = None) -> Config:
+    d = yaml.safe_load(Path(path).expanduser().read_text()) or {}
+    return config_from_dict(apply_overrides(d, overrides or []))

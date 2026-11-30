@@ -1,98 +1,144 @@
-# Generalized Sector-Bounded System Identification (genSecSysId)
+# genSecSysId: regionally certified dynamic recurrent networks
 
-Research project on system identification using recurrent neural networks with Lyapunov-based stability certificates.
+[![Tests](https://github.com/Dany-L/genSecSysId/actions/workflows/tests.yml/badge.svg)](https://github.com/Dany-L/genSecSysId/actions/workflows/tests.yml)
 
-## Overview
+Identification of nonlinear systems with dynamic recurrent networks (DRN) in Lur'e form that
+carry a regional stability certificate, plus the baselines they are compared against. The
+`sysid` package (PyTorch, MLflow tracking) is at the top level of this repository; `matlab/`
+holds complementary MATLAB scripts and `references.bib` the literature.
 
-This repository contains the implementation and research materials for identifying nonlinear dynamical systems using constrained RNN architectures with provable stability guarantees. The work focuses on regionally stable **Lur'e models** (Lur'e systems with sector-bounded nonlinearities) and leverages semidefinite programming to certify stability regions via Lyapunov functions.
-
-## Repository Structure
+## Model and certificate
 
 ```
-genSecSysId/
-├── python/                    # Python implementation
-│   ├── src/sysid/            # Main package source code
-│   ├── scripts/              # Training, evaluation, and analysis scripts
-│   ├── configs/              # Configuration files for experiments
-│   ├── tests/                # Unit tests
-│   └── README.md            # Detailed Python package documentation
-│
-├── matlab/                    # MATLAB scripts and simulations
-│   ├── models/               # MATLAB model implementations
-│   ├── analysis/             # Analysis and visualization scripts
-│   └── experiments/          # Experimental data and results
-│
-└── literature/               # Research papers and references
-    ├── papers/               # Relevant publications
-    └── notes/                # Research notes and summaries
+x_{k+1} = A x_k + B u_k + B2 w_k,    y_k = C x_k,    w_k = dzn(C2 x_k + D21 u_k)
 ```
 
-## Python Package
+A regional certificate (Theorem 1) states: the ellipsoid E = {x : xᵀXx ≤ s²} is forward
+invariant for inputs ‖u_k‖² ≤ s² − α² x_kᵀX x_k, and the outputs stay in {Cx : x ∈ E}.
+Every model reports its certificate the same way (`model.certificate()` →
+`sysid.models.Certificate` with `X, H, s, alpha`).
 
-The `python/` directory contains a complete PyTorch-based system identification package with:
+| arm | config | training |
+|---|---|---|
+| regional, direct parametrization | `model.certificate: regional`, `train.method: direct` | (A, B, B2, C2, D21) = Γ(θ̂) satisfies the certificate for every θ̂ (X = s²I); plain Adam, ESN initialization |
+| regional, interior point | `model.certificate: regional`, `train.method: interior_point` | free matrices and certificate variables (P, L, Λ, s, α); log-det barrier, repair / rollback, MaxS when the data breaches the input condition; identity initialization with the D21 bootstrap |
+| global (baseline) | `model.certificate: global` | H = 0, the standard sector condition; either method |
+| unconstrained | `model.certificate: none` | free matrices, plain Adam |
+| LSTM | `model.type: lstm` | plain Adam |
 
-- **Constrained RNN architectures** (CRNN) with Lyapunov certificates
-- **SimpleLure models** with (generalized) sector-bounded nonlinearities
-- **Post-processing optimization** via semidefinite programming (SDP)
-- **MLflow integration** for experiment tracking
-- **Comprehensive evaluation** with stability visualization
+The interior-point method is the algorithm of the best regional Duffing model so far
+(run `3915a97b4fcd4c91a8101da09ccba3ce`, duffing-soft-12); `configs/duffing_interior_point.yaml`
+reproduces its setup and `tests/test_interior_point.py` pins the implementation to the one
+that trained it.
 
-**Key Features:**
-- Direct CSV data loading
-- Adaptive training with interior point method for constraint satisfaction
-- Lyapunov ellipse and polytope visualization
-- Multi-model comparison tools
-- MATLAB export functionality
+## Objective
 
-See [`python/README.md`](python/README.md) for detailed documentation and usage examples.
+```
+min  L_conv + w_div · L_div + penalty
+```
 
-## MATLAB Scripts
+- `L_conv`: MSE on converging trajectories after `data.washout` steps (x0 unknown, rollout from 0).
+- `L_div`: loss on the diverging trajectories (`<split>_div/`, x0 = 0, no washout);
+  `data.diverging_loss: relative` (Σ‖ŷ−y‖²/Σ‖y‖² per trajectory) or `mse`;
+  `data.diverging_steps: joint` (a diverging minibatch in every step) or `separate` (one step
+  per diverging minibatch after the converging pass).
+- `penalty`: direct parametrization: `regularization` (size of the admissible input set and of
+  the output set, `ν pen(size)`); interior point: `w Σ −log det(LMI)` with `w` decayed at
+  every learning-rate drop.
 
-The `matlab/` directory contains complementary MATLAB implementations for:
+`train.monitor` (`conv` or `total`) picks the validation quantity for the learning-rate
+schedule and the best checkpoint.
 
-- System simulation and data generation
-- Alternative model implementations
-- Specialized analysis tools
-- Integration with MATLAB Control System Toolbox
-
-## Quick Start
-
-### Python Package
+## Usage
 
 ```bash
-# Navigate to Python package
-cd python
-
-# Install dependencies
-pip install -e .
-
-# Optional: Install SDP solver for post-processing
-pip install cvxpy mosek
-
-# Train a constrained RNN model
-python scripts/train.py --config configs/constrained_rnn_lmi.yaml
-
-# Evaluate and visualize
-python scripts/evaluate.py --run-id <mlflow_run_id> --test-data ../data/test
+pip install -e ".[dev]"            # cvxpy; the interior-point SDPs also need MOSEK (pip install mosek)
+python scripts/train.py --config configs/duffing_interior_point.yaml
+python scripts/train.py --config configs/duffing_direct.yaml --set model.nx=4 train.lr=1e-3
+python scripts/evaluate.py --run-id <id> [--tracking-uri <uri>] [--data <folder>] [--true-dynamics duffing]
+python scripts/sweep.py --sweep-config configs/sweep_duffing.yaml [--task-id i]
+bash slurm/submit_sweep.sh configs/sweep_duffing.yaml
+pytest
 ```
 
-See [`python/README.md`](python/README.md) for comprehensive documentation.
+`train.py` trains, saves `model.pt`, `config.yaml`, `results.json` to `output_dir/<run id>/`
+and evaluates on `<data.path>/test` (and on the `ood` sibling folder if it exists), all in
+one MLflow run. `evaluate.py` evaluates an existing run, also one trained before this
+package merged with `regstab` (`sysid.legacy` converts the old checkpoints; interior-point
+runs get the post-training MaxS certificate). Unknown config keys are errors.
+
+## What is logged to MLflow
+
+Tags: `arm` (`regional-ip`, `regional-direct`, `global-ip`, `global-direct`, `none`, `lstm`),
+`model.type`, `model.certificate`, `train.method`, plus the sweep tags. Params: the config
+entries that matter for the arm and `model.trainable_parameters` (the full config is the
+`config.yaml` artifact).
+
+Per epoch (step 0 = before training for `val/*`):
+
+| metric | meaning |
+|---|---|
+| `train/loss`, `train/loss_div`, `train/lr` | converging / diverging training loss, learning rate |
+| `train/size_penalty` | direct parametrization with size regularization |
+| `val/loss`, `val/loss_div`, `val/loss_div_rel`, `val/monitor` | validation (full trajectories); `monitor` picks the LR schedule and the best checkpoint |
+| `ip/barrier`, `ip/barrier_weight`, `ip/rollbacks`, `ip/max_s_solves`, `ip/input_margin` | interior point: weighted barrier, its weight, rollbacks this epoch, MaxS solves so far, max cₖ on the training data (> 0 triggers MaxS) |
+
+End of training: `fit/{best_epoch, epochs, train_time, epoch_time, skipped_steps}`, and for the
+interior point `fit/rollbacks` and `fit/s_trained` (s before the post-training MaxS).
+
+Evaluation (`<cat>` = `id` or `ood`):
+
+| metric | meaning |
+|---|---|
+| `<cat>/{conv,div,overall}/{rmse,nrmse}` | accuracy in physical units (NRMSE: / std of the training outputs) |
+| `<cat>/{conv,div}/{n_traj,n_diverged,n_converged}` | each test input, then `evaluation.padding` zero-input steps: diverged if ‖x_N‖ > `evaluation.eps` (the output for the LSTM) |
+| `<cat>/stability_agreement` | fraction of test trajectories whose behaviour (converge / diverge) the model reproduces |
+| `<cat>/{conv,div}/n_inadmissible`, `<cat>/conv/{input,output}_coverage` | regional certificate: trajectories whose input left the admissible set, admissible fraction of steps, measured outputs inside {Cx : x ∈ E} |
+| `certificate/{s,alpha,sigma_u,y_bar,sigma_over_umax,ybar_over_ymax}` | the final certificate (after MaxS for the interior point), absolute and relative to the test data |
+| `rv/input/critical_factor` (`true_critical_factor` with `evaluation.true_dynamics`) | smallest amplification of the test inputs at which a trajectory diverges |
+| `rv/cert_input/critical_factor`, `rv/cert_state/critical_factor` | the same with the certificate as reference: input peak = factor · σ_U, or x0 at factor × the boundary of E. Up to 1 nothing can diverge, so a value near 1 means a tight certificate |
+| `rv/*/stable_up_to` | largest factor below which nothing diverged (the largest tested if nothing did), always present so runs can be sorted |
+
+Artifacts: `model.pt`, `config.yaml`, `results.json` (per-epoch history) and, under
+`evaluation/<cat>/` (png, and tex with tikzplotlib):
+
+| figure | content |
+|---|---|
+| `test_trajectories/predictions_{conv,div}` | test trajectory 0 (always) and four random others: measured vs predicted output (±ȳ), and the input |
+| `test_trajectories/phase_plane_{conv,div}` | every test trajectory in the state space, driven by its input and then zero input; green/red: the model converges/diverges (the counts of `n_diverged`) |
+| `test_trajectories/outputs_zero_input_tail` | outputs of five converging and five diverging test inputs followed by zero input |
+| `initial_states/phase_plane` (`id`) | random initial states, zero input; with `evaluation.true_dynamics` the start marker shows the true system's verdict from the same x0 |
+| `violation/sweeps` (`id`) | diverged fraction over the violation factor, model and true system |
+
+`evaluation.json` holds the metrics and the diverged fraction per factor of every sweep.
+
+Runs of the pre-merge pipeline used other names (`id/conv/eval_nrmse`, …);
+`sysid.reporting.keys` maps them, so the paper tables can mix old and new runs.
+
+## Layout
+
+| path | content |
+|---|---|
+| `src/sysid/config.py` | dataclass config with strict keys |
+| `src/sysid/data/` | CSV folders, normalization, windows, padding; benchmark preparation |
+| `src/sysid/models/` | `drn.py` (rollout, `FreeDRN`, `DirectDRN`, `Certificate`), `parametrization.py` (Γ), `lmi.py` (`LmiDRN`), `lstm.py` |
+| `src/sysid/optimization/sdp.py` | MaxS, bootstrap and feasibility SDPs |
+| `src/sysid/training/` | shared loop (`trainer.py`), `interior_point.py`, initialization, run pipeline |
+| `src/sysid/evaluation/` | accuracy, divergence counts and sweeps (`stability.py`), figures, report |
+| `src/sysid/legacy.py`, `runs.py` | loading runs from MLflow, including pre-merge ones |
+| `src/sysid/reporting/` | LaTeX tables for the paper |
+| `scripts/` | `train`, `evaluate`, `sweep`, dataset generators and preparation, table generators |
+| `configs/` | experiment configs (`duffing_interior_point.yaml` = the reference regional model) |
+| `tests/` | unit and regression tests (`resources/`: fixtures from the pre-merge code) |
+| `notebooks/` | comparison (`compare_run_ids.ipynb`), dataset and analysis notebooks |
+| `slurm/` | `train.sbatch`, `sweep.sbatch`, `submit_sweep.sh` |
+| `results/` | tables and figures for the paper |
+| `matlab/` | MATLAB scripts: simulation, data generation, analysis |
+| `references.bib` | literature |
 
 ## Development
 
 > **Note**: This project was developed with assistance from GitHub Copilot and Claude (Anthropic) AI coding assistants for architecture design, implementation, and documentation. The constrained RNN models that are based on Lur'e type systems where implemented by the author. This includes the LMIs that are used to verify feasibility of the learned parameters.
-
-### Python Package Development
-```bash
-cd python
-pip install -e ".[dev]"
-pytest tests/
-```
-
-### Code Structure
-- **Python**: PyTorch-based, modular design with dataclasses for configuration
-- **MATLAB**: Traditional scripting with specialized control toolbox integration
-
 
 ## License
 
