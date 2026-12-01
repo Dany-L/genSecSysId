@@ -9,8 +9,7 @@ Logged metrics (``<cat>`` is ``id`` or ``ood``):
 * regional certificate: ``<cat>/{conv,div}/n_inadmissible`` and
   ``<cat>/conv/{input_coverage,output_coverage}``;
 * ``certificate/{s,alpha,sigma_u,y_bar,sigma_over_umax,ybar_over_ymax}`` (``id`` only);
-* ``rv/{input,cert_input,cert_state}/{critical_factor,stable_up_to}`` and
-  ``rv/input/true_{critical_factor,stable_up_to}`` (``id`` only).
+* ``rv/{input,cert_input,cert_state}/{critical_factor,stable_up_to}`` (``id`` only).
 
 Figures under ``evaluation/<cat>/`` (png, and tex when tikzplotlib works):
 
@@ -39,7 +38,6 @@ from .plots import (predictions_figure, save_figure, state_trajectories_figure, 
                     time_series_figure)
 from .stability import (divergence_counts, sweep_metrics, sweep_table, violation_sweeps,
                         with_zero_tail)
-from .true_dynamics import get_true_dynamics
 
 logger = logging.getLogger(__name__)
 METRICS = ("rmse", "nrmse")
@@ -150,11 +148,9 @@ def test_trajectory_figures(model, normalizer: Normalizer, raw: Split, test: Spl
                 folder / "outputs_zero_input_tail")
 
 
-def initial_states_figure(model, test: Split, cfg, spec, folder: Path) -> None:
+def initial_states_figure(model, test: Split, cfg, folder: Path) -> None:
     """Random initial states, zero input: ``evaluation.n_verification`` x0 drawn uniformly
-    from a box twice the state range of the converging test rollouts. With true dynamics of
-    the same state dimension the start markers show the true system's verdict from the same
-    x0 -- meaningful when the model's state is in physical coordinates (identity init)."""
+    from a box twice the state range of the converging test rollouts."""
     from .stability import rollout
 
     ec, nx = cfg.evaluation, getattr(model, "nx", None)
@@ -166,19 +162,14 @@ def initial_states_figure(model, test: Split, cfg, spec, folder: Path) -> None:
     half = np.where(np.isfinite(half) & (half > 0), half, 1.0)
     rng = np.random.default_rng(cfg.seed + 1)
     x0 = rng.uniform(-half, half, size=(ec.n_verification, nx))
-    true = None
-    if spec is not None and spec.state_dim == nx and spec.converges_to_origin is not None:
-        true = [bool(spec.converges_to_origin(x)) for x in x0]
     u = torch.zeros(ec.n_verification, ec.padding, model.nu, dtype=torch.float64)
-    fig = state_trajectories_figure(model, u, torch.as_tensor(x0), eps=ec.eps,
-                                    true_converges=true, lim=1.1 * half,
+    fig = state_trajectories_figure(model, u, torch.as_tensor(x0), eps=ec.eps, lim=1.1 * half,
                                     title=f"random x0, zero input for {ec.padding} steps")
     save_figure(fig, folder / "phase_plane")
 
 
 def evaluate_model(model, normalizer: Normalizer, cfg, data_path, out_dir, tracker=None,
-                   sweeps: bool = True, true_dynamics: Optional[str] = None
-                   ) -> Dict[str, float]:
+                   sweeps: bool = True) -> Dict[str, float]:
     """Evaluate on ``<data_path>/test`` (+ ``test_div``) and log under ``id/`` or ``ood/``."""
     ec, dc = cfg.evaluation, cfg.data
     model.cpu()
@@ -202,16 +193,14 @@ def evaluate_model(model, normalizer: Normalizer, cfg, data_path, out_dir, track
         metrics.update(cert)
 
     summary: Dict[str, object] = {"metrics": metrics}
-    name = true_dynamics if true_dynamics is not None else ec.true_dynamics
-    spec = get_true_dynamics(name) if name else None
     if sweeps and at_rest:
-        sw = violation_sweeps(model, test.conv, normalizer, ec.factors, ec.n_verification,
-                              padding=ec.padding, eps=ec.eps, true_dynamics=spec, seed=cfg.seed)
+        sw = violation_sweeps(model, test.conv, ec.factors, ec.n_verification,
+                              padding=ec.padding, eps=ec.eps, seed=cfg.seed)
         metrics.update(sweep_metrics(sw))
         summary["sweeps"] = sweep_table(sw)
         save_figure(sweep_figure(sw), eval_dir / "violation" / "sweeps")
         if hasattr(model, "simulate"):
-            initial_states_figure(model, test, cfg, spec, eval_dir / "initial_states")
+            initial_states_figure(model, test, cfg, eval_dir / "initial_states")
 
     test_trajectory_figures(model, normalizer, raw, test, cfg, cert.get("certificate/y_bar"),
                             eval_dir / "test_trajectories", at_rest)
@@ -225,11 +214,10 @@ def evaluate_model(model, normalizer: Normalizer, cfg, data_path, out_dir, track
 
 
 def evaluate_all(model, normalizer: Normalizer, cfg, out_dir, tracker=None,
-                 true_dynamics: Optional[str] = None, data_path=None) -> Dict[str, float]:
+                 data_path=None) -> Dict[str, float]:
     """In-distribution test set (with sweeps) and the ``ood`` sibling folder if it exists."""
     path = Path(os.path.expanduser(data_path or cfg.data.path))
-    metrics = evaluate_model(model, normalizer, cfg, path, out_dir, tracker, sweeps=True,
-                             true_dynamics=true_dynamics)
+    metrics = evaluate_model(model, normalizer, cfg, path, out_dir, tracker, sweeps=True)
     ood = ood_sibling(path)
     if ood is not None and category_of(path) == "id":
         metrics.update(evaluate_model(model, normalizer, cfg, ood, out_dir, tracker,

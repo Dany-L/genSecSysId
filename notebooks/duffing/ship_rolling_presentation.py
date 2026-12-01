@@ -38,12 +38,25 @@ REPO_PY = Path(__file__).resolve().parents[2]  # .../python
 if str(REPO_PY / "src") not in sys.path:
     sys.path.insert(0, str(REPO_PY / "src"))
 
-from sysid.evaluation.true_dynamics import (  # noqa: E402
-    DUFFING_DELTA_D,
-    DUFFING_TS,
-    DUFFING_U_C,
-    duffing_dt,
-)
+from scipy.integrate import solve_ivp  # noqa: E402
+
+# Duffing oscillator q'' = -delta_d q' - q + q^3 + u (as in scripts/generate_duffing_dataset.py).
+# Fixed points (u = 0): (0, 0) stable, (±1, 0) saddles; |u| > u_c = 2/(3√3) always diverges.
+DUFFING_DELTA_D = 0.3
+DUFFING_TS = 0.05
+DUFFING_U_C = 2.0 / (3.0 * np.sqrt(3.0))
+
+
+def duffing_ct(t, x, u=0.0, delta_d=DUFFING_DELTA_D):
+    q, dq = x
+    return [dq, -delta_d * dq - q + q**3 + u]
+
+
+def duffing_dt(x, u=0.0, Ts=DUFFING_TS, delta_d=DUFFING_DELTA_D):
+    """One RK45 step of the Duffing system (zero-order hold on u)."""
+    sol = solve_ivp(lambda t, xv: duffing_ct(t, xv, u=u, delta_d=delta_d), [0.0, Ts], x,
+                    method="RK45", rtol=1e-5, atol=1e-7)
+    return sol.y[:, -1]
 
 
 def simulate(x0, u_seq, Ts=DUFFING_TS, delta_d=DUFFING_DELTA_D, q_clip=4.0):

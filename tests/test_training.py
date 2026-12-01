@@ -17,6 +17,8 @@ from tests.solver_utils import mosek_available
 
 ARMS = {
     "regional-direct": ({"certificate": "regional"}, {}, {}, DirectDRN),
+    "regional-direct-identity": ({"certificate": "regional", "alpha": {"init": 0.9999},
+                                  "s": {"init": 1.0}}, {}, {"method": "identity"}, DirectDRN),
     "global-direct": ({"certificate": "global"}, {}, {}, DirectDRN),
     "none": ({"certificate": "none"}, {}, {"method": "identity"}, FreeDRN),
     "lstm": ({"type": "lstm", "hidden_size": 4}, {}, {"method": "random"}, LSTM),
@@ -52,7 +54,8 @@ def _cfg(root, out, model=None, train=None, init=None, div_loss="relative", step
 @pytest.mark.parametrize("arm", list(ARMS))
 def test_run_end_to_end(tmp_path, arm):
     model_cfg, train_cfg, init_cfg, cls = ARMS[arm]
-    if "interior_point" in str(train_cfg) and not mosek_available():
+    needs_sdp = "interior_point" in str(train_cfg) or init_cfg.get("method") == "identity"
+    if needs_sdp and cls is not FreeDRN and not mosek_available():
         pytest.skip("MOSEK solver not available/licensed")
     root = make_lure_dataset(tmp_path / "ds")
     result = run(_cfg(root, tmp_path / "out", model_cfg, train_cfg, init_cfg, evaluate=True))
@@ -80,6 +83,16 @@ def test_run_end_to_end(tmp_path, arm):
     u = torch.randn(2, 30, 1, dtype=torch.float64)
     with torch.no_grad():
         assert torch.allclose(reloaded(u), trained(u))
+
+    cert = trained.certificate() if cls is not LSTM and cls is not FreeDRN else None
+    if cert is not None and cert.regional:  # post-processing: MaxS on the trained matrices
+        assert m["certificate/s"] >= result["final"]["fit/s_trained"] * (1 - 1e-9)
+        assert result["final"]["fit/s_gain"] == pytest.approx(
+            m["certificate/s"] / result["final"]["fit/s_trained"])
+        np.testing.assert_allclose(reloaded.certificate().X, cert.X)
+        assert reloaded.certificate().s == cert.s
+    else:
+        assert not {"fit/s_trained", "fit/s_gain"} & set(result["final"])
 
     if isinstance(trained, DirectDRN):  # the certificate holds after training, by construction
         mats = {k: v.detach().numpy() for k, v in trained.matrices().items()}

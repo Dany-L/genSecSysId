@@ -1,7 +1,8 @@
 """Certificate SDPs for a DRN with fixed matrices θ (interior-point method).
 
 * :meth:`LurePlant.max_s` -- MaxS: the largest s for which (P, L, Λ) certify θ. Used after
-  an epoch whose training data breached the input condition, and once after training.
+  an epoch whose training data breached the input condition, and once after training for
+  both training methods (:func:`sysid.training.maximize_certificate`).
 * :meth:`LurePlant.bootstrap` -- MaxS with D21 free: makes the identity initialization
   feasible.
 * :meth:`LurePlant.feasibility` -- certificate repair after an optimizer step, with s fixed
@@ -56,6 +57,29 @@ class LurePlant:
         return cls(A=np_(model.A), B=np_(model.B), B2=np_(model.B2), C2=np_(model.C2),
                    D21=np_(model.D21), alpha=float(model.alpha), regional=model.regional,
                    L_fixed=np_(model.L), s_fixed=float(model.s))
+
+    @classmethod
+    def from_matrices(cls, A, B, B2, C2, D21, alpha: float) -> "LurePlant":
+        """Regional plant from fixed matrices (numpy arrays or tensors), e.g. the matrices
+        of a direct parametrization."""
+        def np_(t):
+            return t.detach().cpu().numpy() if hasattr(t, "detach") else np.asarray(t)
+
+        A, B, B2, C2, D21 = (np_(t).astype(np.float64) for t in (A, B, B2, C2, D21))
+        return cls(A=A, B=B, B2=B2, C2=C2, D21=D21, alpha=float(alpha), regional=True,
+                   L_fixed=np.zeros((C2.shape[0], A.shape[0])), s_fixed=1.0)
+
+    def holds(self, sol: CertificateSolution) -> bool:
+        """Do the stability LMI (F ≺ 0) and the locality LMIs (G_i ≻ 0) hold for ``sol``,
+        checked with eigenvalues in numpy (independent of the solver's tolerances)?"""
+        F = np.asarray(self._F(sol.P, sol.L, sol.M).value, dtype=np.float64)
+        if not np.linalg.eigvalsh(0.5 * (F + F.T)).max() < 0:
+            return False
+        for l_i in np.atleast_2d(sol.L):
+            G = np.block([[np.array([[1.0 / sol.s**2]]), l_i[None, :]], [l_i[:, None], sol.P]])
+            if not np.linalg.eigvalsh(0.5 * (G + G.T)).min() > 0:
+                return False
+        return True
 
     @property
     def nx(self) -> int:

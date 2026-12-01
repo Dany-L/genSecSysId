@@ -3,6 +3,8 @@
 # (A, B, B2, C2, D21) = Γ(θ̂) satisfies the certificate for every θ̂, so training is plain
 # Adam: no barrier, repair, rollback or SDP. Initialized as an echo state network.
 #   global certificate: --set model.certificate=global
+#   interior-point start (identity draw + bootstrap, via Γ⁻¹):
+#     --set init.method=identity model.alpha.init=0.9999
 data:
   path: ~/genSecSysId-Data/data/Duffing/id
   inputs: [u]
@@ -10,7 +12,7 @@ data:
   normalization: scale_only
   sampling_time: 0.05
   sequence_length: 700
-  stride: 500
+  stride: 200
   batch_size: 32
   washout: 500
   diverging: true
@@ -24,17 +26,18 @@ model:
   certificate: regional
   nx: 2
   nz: 20
-  alpha: {init: 0.996, trainable: true}
-  s: {init: max_input, trainable: true}
+  alpha: {init: 0.9999, trainable: true}
+  s: {init: 1.0, trainable: true}
 
 init:
-  method: esn
-  esn: {restarts: 20, ridge: 1.0e-8, scale: [0.01, 1.0]}
+  method: identity
+  identity: {a_scale: 1.0, b2_std: 0.1, c2_std: 1.0, d21_std: 1.0}
+  # esn: {restarts: 20, ridge: 1.0e-8, scale: [0.01, 1.0]}
 
 regularization:
   form: inverse_square         # inverse_square | neg_log
-  input: {measure: s, weight: 0.0}         # s | sigma | mean_radius
-  output: {measure: trace, weight: 0.0}    # trace | min_eig | det
+  input: {measure: s, weight: 0.1}         # s | sigma | mean_radius
+  output: {measure: trace, weight: 0.1}    # trace | min_eig | det
 
 train:
   method: direct

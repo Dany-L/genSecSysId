@@ -3,8 +3,11 @@
 θ = (A, B, B2, C, C2, D21) and the certificate (P, L, Λ = diag(la), s, α = sigmoid(τ)) are
 parameters. The certificate holds when the LMIs of :meth:`LmiDRN.lmis` are positive definite:
 
-    F(θ, P, L, Λ, α) ≻ 0      (stability, Theorem 1 with X = P⁻¹)
+    F(θ, P, L, Λ, α) ≻ 0      (stability of V(x) = xᵀP⁻¹x with input supply ‖u‖²)
     G_i = [[1/s², l_i], [l_iᵀ, P]] ⪰ 0      (locality, ‖h_i‖_P ≤ 1/s with H = L P⁻¹)
+
+so E = {xᵀP⁻¹x ≤ s²} is invariant for ‖u_k‖² ≤ s² - α² x_kᵀP⁻¹x_k. In the form of the paper
+(:class:`~sysid.models.drn.Certificate`, E = {xᵀXx ≤ 1}) this is X = P⁻¹/s².
 
 The interior-point method (:mod:`sysid.training.interior_point`) adds -log det of every LMI
 to the loss, repairs the certificate with an SDP when a step leaves the feasible set and
@@ -97,10 +100,8 @@ class LmiDRN(FreeDRN):
 
     @torch.no_grad()
     def certificate(self) -> Certificate:
-        P = self.P.cpu().numpy()
-        X = np.linalg.inv(P)
-        return Certificate(self.certificate_kind, X=X, H=self.L.cpu().numpy() @ X,
-                           s=abs(float(self.s)), alpha=float(self.alpha))
+        return Certificate.from_lmi(self.certificate_kind, self.P.cpu().numpy(),
+                                    self.L.cpu().numpy(), abs(float(self.s)), float(self.alpha))
 
     # ---------------------------------------------------------------- SDP seams
 

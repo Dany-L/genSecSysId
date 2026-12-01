@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 import torch
 
-from sysid.data import Normalizer, Split, Trajectories
-from sysid.evaluation import get_true_dynamics
-from sysid.evaluation.stability import (Sweep, divergence_counts, final_norm, sweep_metrics,
-                                        sweep_table, violation_sweeps, with_zero_tail)
+from sysid.data import Split, Trajectories
+from sysid.evaluation.stability import (Sweep, boundary_points, divergence_counts, final_norm,
+                                        sweep_metrics, sweep_table, violation_sweeps,
+                                        with_zero_tail)
 from sysid.models import LSTM, DirectDRN, FreeDRN
 
 
@@ -21,7 +21,7 @@ def _scalar_drn(a, b2=0.0, c2=1.0):
 
 
 def _one_d_plant():
-    """The 1-D benchmark plant (sysid.evaluation.true_dynamics) as a DRN."""
+    """The 1-D benchmark plant x+ = 0.9 x + u + 1.1 dzn(x) as a DRN."""
     return _scalar_drn(0.9, b2=1.1)
 
 
@@ -82,40 +82,36 @@ def test_regional_certificate_coverage():
 
 
 def test_sweep_critical_factor_is_the_onset():
-    s = Sweep([1.0, 2.0, 5.0], [0.0, 0.1, 0.0], true=[0.0, 0.0, 0.5])
-    m = s.metrics("rv/input")
-    assert m["rv/input/critical_factor"] == 2.0 and m["rv/input/true_critical_factor"] == 5.0
-    assert m["rv/input/stable_up_to"] == 1.0 and m["rv/input/true_stable_up_to"] == 2.0
+    m = Sweep([1.0, 2.0, 5.0], [0.0, 0.1, 0.0]).metrics("rv/input")
+    assert m == {"rv/input/critical_factor": 2.0, "rv/input/stable_up_to": 1.0}
     never = Sweep([1.0, 2.0], [0.0, 0.0]).metrics("rv/x")
     assert "rv/x/critical_factor" not in never and never["rv/x/stable_up_to"] == 2.0
     assert Sweep([1.0, 2.0], [0.5, 1.0]).metrics("rv/y")["rv/y/stable_up_to"] == 0.0
     assert sweep_table({"x": Sweep([1.0], [0.0])})["x"]["critical_factor"] == np.inf
 
 
-def test_input_sweep_matches_the_true_system_when_the_model_is_exact():
+def test_input_sweep_finds_the_onset_on_the_one_d_plant():
     test = _traj([0.02 * np.sin(np.linspace(0, 6, 60))] * 3)  # DC gain 10: |x| stays < 1.1
-    norm = Normalizer("none").fit(test)
-    sweeps = violation_sweeps(_one_d_plant(), test, norm, factors=[1.0, 2.0, 4.0, 8.0],
-                              n_traj=3, horizon=60, padding=200,
-                              true_dynamics=get_true_dynamics("one_d"))
+    sweeps = violation_sweeps(_one_d_plant(), test, factors=[1.0, 2.0, 4.0, 8.0],
+                              n_traj=3, horizon=60, padding=200)
     assert set(sweeps) == {"input"}  # no certificate: no cert_* sweeps
-    assert sweeps["input"].model == sweeps["input"].true
-    assert sweeps["input"].model[0] == 0.0 and sweeps["input"].model[-1] == 1.0
+    fracs = sweeps["input"].model
+    assert fracs[0] == 0.0 and fracs[-1] == 1.0
     m = sweep_metrics(sweeps)
-    assert m["rv/input/critical_factor"] == m["rv/input/true_critical_factor"]
+    assert m["rv/input/critical_factor"] == next(f for f, p in zip([1, 2, 4, 8], fracs) if p)
 
 
 @pytest.mark.parametrize("scale", [0.3, 2.0])
 def test_certificate_sweeps_respect_the_guarantee(scale):
-    """Up to factor 1 nothing diverges: x0 in E = {xᵀXx ≤ s²} with zero input, or inputs
+    """Up to factor 1 nothing diverges: x0 in E = {xᵀXx ≤ 1} with zero input, or inputs
     with peak ≤ σ_U = s√(1-α²) from the origin -- and the inputs do stay admissible."""
     g = torch.Generator().manual_seed(2)
     model = DirectDRN(1, 1, 2, 6, "regional", alpha=0.95, s=2.0)
     model.sample_free_parameters(scale, generator=g)
     cert = model.certificate()
     test = _traj([np.sin(np.linspace(0, 8, 80))] * 4)
-    sweeps = violation_sweeps(model, test, Normalizer("none").fit(test),
-                              factors=[0.5, 1.0], n_traj=4, horizon=80, padding=300)
+    sweeps = violation_sweeps(model, test, factors=[0.5, 1.0], n_traj=4, horizon=80,
+                              padding=300)
     assert set(sweeps) == {"input", "cert_input", "cert_state"}
     assert sweeps["cert_input"].model == [0.0, 0.0]
     assert sweeps["cert_state"].model == [0.0, 0.0]
@@ -123,3 +119,13 @@ def test_certificate_sweeps_respect_the_guarantee(scale):
     u = cert.sigma_u * torch.as_tensor(test.u[0][None])  # peak exactly σ_U
     _, x = model.simulate(u)
     assert (cert.margin(u, x) <= 1e-9).all()
+
+
+def test_cert_state_starts_on_the_boundary_of_the_invariant_set():
+    """x0 for the cert_state sweep lies on ∂E = {xᵀXx = 1}: the unit sphere for X = I (direct
+    parametrization) and {xᵀP⁻¹x = s²} for X = P⁻¹/s² (interior point)."""
+    d = boundary_points(np.eye(2), 50, seed=0)
+    np.testing.assert_allclose(np.linalg.norm(d, axis=1), 1.0)
+    P, s = np.array([[2.0, 0.3], [0.3, 0.5]]), 3.0
+    d = boundary_points(np.linalg.inv(P) / s**2, 50, seed=1)
+    np.testing.assert_allclose(np.einsum("ni,ij,nj->n", d, np.linalg.inv(P), d), s**2)

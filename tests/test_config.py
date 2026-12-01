@@ -36,8 +36,16 @@ def test_partial_nested_sections_keep_their_defaults():
     assert cfg.model.alpha.init == 0.99 and not cfg.model.alpha.trainable
     assert cfg.regularization.input.measure == "s" and cfg.regularization.input.weight == 1e-3
     assert cfg.train.interior_point.barrier_decay == 0.1
+    # an override of one field keeps the file's other fields, whatever they are
+    base = load_config(CONFIGS / "duffing_direct.yaml")
     over = load_config(CONFIGS / "duffing_direct.yaml", ["model.s.trainable=false"])
-    assert over.model.s.init == "max_input"
+    assert over.model.s.init == base.model.s.init and not over.model.s.trainable
+
+
+@pytest.mark.parametrize("init", [2.5, "2.5", "max_input"])
+def test_s_init_is_a_number_or_max_input(init):
+    cfg = config_from_dict({"model": {"s": {"init": init}}})
+    assert cfg.model.s.init == (init if init == "max_input" else 2.5)
 
 
 def test_numeric_strings_are_coerced():
@@ -59,7 +67,8 @@ def test_numeric_strings_are_coerced():
     ({"train": {"method": "interior_point"}, "model": {"certificate": "none"},
       "init": {"method": "identity"}}, "needs a certificate"),
     ({"train": {"method": "interior_point"}, "init": {"method": "esn"}}, "feasible start"),
-    ({"init": {"method": "identity"}}, "direct parametrization"),
+    ({"init": {"method": "identity", "identity": {"direct_s_fraction": 1.5}}},
+     "direct_s_fraction"),
     ({"model": {"type": "lstm"}}, "init.method 'random'"),
     ({"data": {"sequence_length": 50, "washout": 50}}, "washout"),
 ])
@@ -129,3 +138,19 @@ def test_every_task_of_the_shipped_sweep_is_a_valid_config():
     assert arms == {("drn", "regional", "interior_point"), ("drn", "global", "interior_point"),
                     ("drn", "none", "direct"), ("drn", "regional", "direct"),
                     ("lstm", "-", "direct")}
+
+
+def test_removed_keys_of_saved_runs_are_dropped(caplog):
+    """Configs saved with older runs still load; a typo is still an error."""
+    cfg = config_from_dict({"evaluation": {"true_dynamics": None, "eps": 0.2}})
+    assert cfg.evaluation.eps == 0.2
+    with caplog.at_level("WARNING", logger="sysid.config"):
+        config_from_dict({"evaluation": {"true_dynamics": "duffing"}})
+    assert "true_dynamics was removed" in caplog.text
+    with pytest.raises(ValueError, match="unknown key"):
+        config_from_dict({"evaluation": {"true_dynamic": None}})
+
+
+def test_identity_init_is_allowed_for_the_direct_parametrization():
+    cfg = config_from_dict({"init": {"method": "identity"}, "train": {"method": "direct"}})
+    assert cfg.init.method == "identity" and cfg.init.identity.direct_s_fraction == 0.9

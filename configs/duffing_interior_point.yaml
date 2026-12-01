@@ -57,7 +57,6 @@ evaluation:
   eps: 0.1
   factors: [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0]
   n_verification: 20
-  true_dynamics: null      # duffing: also simulate the true system in the input sweep
 
 mlflow:
   enabled: true

@@ -24,7 +24,7 @@ from sysid.config import config_from_dict
 from sysid.data import Normalizer, Split, load_dataset, max_input_norm
 from sysid.models import LmiDRN, build_model
 from sysid.optimization import LurePlant
-from sysid.training import InteriorPoint, fit, initialize
+from sysid.training import InteriorPoint, fit, initialize, maximize_certificate
 from sysid.training.pipeline import seed_everything
 
 from tests.helpers import make_lure_dataset
@@ -103,16 +103,16 @@ def test_reproduces_the_pre_merge_training(tmp_path):
         int(ref["max_s_unrepaired"]))
 
 
-def test_initialization_is_feasible_and_finalize_enlarges_s(tmp_path):
+def test_initialization_is_feasible_and_post_processing_enlarges_s(tmp_path):
     cfg, data, norm, model = _setup(make_lure_dataset(tmp_path / "ds"))
     info = initialize(model, cfg, data, norm)
     assert info["bootstrap"] == 1.0 and model.check_constraints()
     model.s.data.fill_(0.5 * float(model.s))  # any feasible smaller certificate
     assert model.repair() == "fixed_s"
-    ip = InteriorPoint(model, cfg.train.interior_point, torch.zeros(1, 5, 1))
     s_before = float(model.s)
-    out = ip.finalize()
+    out = maximize_certificate(model)
     assert out["fit/s_trained"] == s_before and float(model.s) >= s_before
+    assert out["fit/s_gain"] == pytest.approx(float(model.s) / s_before)
     assert model.check_constraints()
 
 
@@ -166,4 +166,13 @@ def test_feasibility_sdp_matches_lmi_check(tmp_path):
     model.apply_solution(sol)
     assert model.check_constraints() and model.min_eig() > 0
     cert = model.certificate()
-    np.testing.assert_allclose(cert.X, np.linalg.inv(model.P.detach().numpy()))
+    # E = {xᵀP⁻¹x ≤ s²} of the LMIs in the paper's form {xᵀXx ≤ 1}
+    P_inv, s, alpha = np.linalg.inv(model.P.detach().numpy()), float(model.s), cert.alpha
+    np.testing.assert_allclose(cert.X, P_inv / s**2)
+    # the margin is the LMIs' input condition ‖u‖² ≤ s² - α² xᵀP⁻¹x
+    g = torch.Generator().manual_seed(0)
+    u = torch.randn(3, 5, model.nu, generator=g, dtype=torch.float64)
+    x = torch.randn(3, 5, model.nx, generator=g, dtype=torch.float64)
+    expected = (u**2).sum(-1) - s**2 + alpha**2 * torch.einsum(
+        "bti,ij,btj->bt", x, torch.as_tensor(P_inv), x)
+    torch.testing.assert_close(cert.margin(u, x), expected, rtol=1e-12, atol=1e-12)

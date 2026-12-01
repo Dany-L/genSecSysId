@@ -79,8 +79,10 @@ if str(REPO_PY / "src") not in sys.path:
     sys.path.insert(0, str(REPO_PY / "src"))
 
 from sysid.evaluation.plots import plot_ellipse, plot_polytope  # noqa: E402
-from sysid.evaluation.true_dynamics import DUFFING_TS, DUFFING_U_C  # noqa: E402
 from sysid.runs import load_run  # noqa: E402
+
+DUFFING_TS = 0.05  # sampling time of the Duffing data
+DUFFING_U_C = 2.0 / (3.0 * np.sqrt(3.0))  # |u| above this always capsizes
 
 DEFAULT_DATA_ROOT = "~/genSecSysId-Data"
 
@@ -160,10 +162,11 @@ def _output_std(normalizer):
 def extract_certificate(model, normalizer):
     """Return the model's regional certificate for the overlay, or None.
 
-    Reads ``model.certificate()`` (invariant set {xᵀXx ≤ s²}, locality polytope
-    {|Hx| ≤ 1}); an interior-point model first gets its largest certificate by MaxS.
-    Returns ``y_bar`` (certified output half-width, physical units, the capsize
-    boundary), and ``P = X⁻¹``, ``s``, ``L = H P`` for :func:`draw_certificate_region`.
+    Reads ``model.certificate()`` (invariant set E = {xᵀXx ≤ 1}, locality polytope
+    {|Hx| ≤ 1}) after the post-training MaxS (its largest certificate for the trained
+    matrices). Returns ``y_bar`` (certified output half-width, physical units, the capsize
+    boundary), and, for :func:`draw_certificate_region`, E in the interior-point form
+    {xᵀP⁻¹x ≤ s²}: ``P = X⁻¹/s²``, ``s`` and ``L = H P``.
     None for models without a regional certificate (unconstrained, global, LSTM).
     """
     if not hasattr(model, "certificate"):
@@ -175,7 +178,7 @@ def extract_certificate(model, normalizer):
         return None
     C = model.matrices()["C"].detach().cpu().numpy()
     y_std = normalizer.y_std if normalizer is not None else np.ones(C.shape[0])
-    P = np.linalg.inv(cert.X)
+    P = np.linalg.inv(cert.X) / cert.s**2
     return {"y_bar": cert.output_half_width(C, y_std), "P": P, "s": cert.s,
             "L": cert.H @ P, "y_bar_reliable": True}
 

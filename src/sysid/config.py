@@ -20,12 +20,15 @@ LSTM                       --              ``model.type: lstm``
 from __future__ import annotations
 
 import dataclasses
+import logging
 import typing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Set, Union
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 MODEL_TYPES = ("drn", "lstm")
 CERTIFICATES = ("regional", "global", "none")
@@ -81,14 +84,18 @@ class EsnInit:
 
 @dataclass
 class IdentityInit:
-    """Identity initialization (free matrices), see :func:`sysid.training.init.identity_init`."""
+    """Identity initialization, see :func:`sysid.training.init.identity_init` (free matrices)
+    and :func:`sysid.training.init.identity_init_direct` (direct parametrization)."""
 
     a_scale: float = 1.0  # last row of the continuous-time companion A is -a_scale * U(0, 1)
     b2_std: float = 0.1
     c2_std: float = 1.0
     d21_std: float = 1.0
-    # interior point: if the draw violates the LMIs, solve MaxS with D21 free
+    # certified models: if the draw violates the LMIs, solve MaxS with D21 free
     bootstrap: bool = True
+    # direct parametrization: start from a certificate at this fraction of the largest s, an
+    # interior point (at the largest s, Γ⁻¹ puts z far out where h = z/√(1+z²) saturates)
+    direct_s_fraction: float = 0.9
 
 
 @dataclass
@@ -149,7 +156,6 @@ class EvalConfig:
     factors: List[float] = field(
         default_factory=lambda: [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0])
     n_verification: int = 20  # trajectories per factor in the violation sweeps
-    true_dynamics: Optional[str] = None  # duffing | one_d: ground truth for the sweeps
 
 
 @dataclass
@@ -192,10 +198,9 @@ class Config:
             if self.init.method != "identity":
                 raise ValueError("train.method 'interior_point' starts from init.method "
                                  "'identity' (the barrier needs a feasible start)")
-        if self.init.method == "identity" and m.type == "drn" and t.method == "direct" \
-                and m.certificate != "none":
-            raise ValueError("init.method 'identity' sets free matrices; the direct "
-                             "parametrization starts from 'esn' or 'random'")
+        if not 0.0 < self.init.identity.direct_s_fraction <= 1.0:
+            raise ValueError("init.identity.direct_s_fraction must lie in (0, 1], got "
+                             f"{self.init.identity.direct_s_fraction}")
         if m.type == "lstm" and self.init.method != "random":
             raise ValueError("model.type 'lstm' uses init.method 'random' (PyTorch's default)")
         if d.sequence_length is not None and d.washout >= d.sequence_length:
@@ -236,6 +241,13 @@ def _default(f: dataclasses.Field):
     return None if f.default is dataclasses.MISSING else f.default
 
 
+# Keys that were removed but are still in the configs saved with older runs: dropped when
+# loading (with a warning if they were set), so these runs keep loading.
+REMOVED_KEYS: Dict[str, Set[str]] = {
+    "config.evaluation": {"true_dynamics"},
+}
+
+
 def _build(cls, values: Any, where: str, base: Any = None):
     """Build ``cls`` from a mapping. Keys that are not given keep the value of ``base``
     (the enclosing default), so ``model: {s: {trainable: false}}`` keeps ``s.init``."""
@@ -243,6 +255,10 @@ def _build(cls, values: Any, where: str, base: Any = None):
         return values
     if not isinstance(values, dict):
         raise TypeError(f"{where}: expected a mapping, got {values!r}")
+    removed = set(values) & REMOVED_KEYS.get(where, set())
+    for key in sorted(k for k in removed if values[k] is not None):
+        logger.warning("%s.%s was removed; ignoring its value %r", where, key, values[key])
+    values = {k: v for k, v in values.items() if k not in removed}
     fields = {f.name: f for f in dataclasses.fields(cls)}
     unknown = set(values) - set(fields)
     if unknown:

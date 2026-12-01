@@ -83,6 +83,8 @@ def test_evaluate_a_pre_merge_run(setup):
             "rv/cert_state/stable_up_to"} <= set(metrics)
     assert abs(metrics["certificate/s"] - 1.6822130483109112) < 1e-5  # post-training MaxS
     assert abs(metrics["fit/s_trained"] - 0.0007659361983875278) < 1e-12
+    assert metrics["fit/s_gain"] == pytest.approx(metrics["certificate/s"]
+                                                  / metrics["fit/s_trained"])
 
 
 def test_sweep(setup):

@@ -430,7 +430,7 @@ def phase_plane_figure(model, conv_inputs, div_inputs, N: int = 200, padding: in
                        n_each: int = 5, title: str = ""):
     """State trajectories of converging (green, o) and diverging (red, x) test inputs.
 
-    A regional certificate adds its invariant ellipse {xᵀXx ≤ s²} and locality polytope
+    A regional certificate adds its invariant ellipse {xᵀXx ≤ 1} and locality polytope
     {|Hx|_∞ ≤ 1}. ``nx == 1`` plots the state over time. Returns ``None`` for models without
     a one- or two-dimensional state (e.g. the LSTM).
     """
@@ -441,7 +441,7 @@ def phase_plane_figure(model, conv_inputs, div_inputs, N: int = 200, padding: in
     fig, ax = plt.subplots(figsize=(8, 8) if nx == 2 else (10, 4))
     if cert is not None and cert.regional:
         plot_polytope(ax, cert.H, fill=True)
-        plot_ellipse(ax, cert.X, cert.s, fill=True)
+        plot_ellipse(ax, cert.X, 1.0, fill=True, name=r"$x^\top X x \leq 1$")
     extent = []
     for inputs, color, marker in ((conv_inputs, "green", "o"), (div_inputs, "red", "x")):
         if not len(inputs):
@@ -452,7 +452,7 @@ def phase_plane_figure(model, conv_inputs, div_inputs, N: int = 200, padding: in
         if color == "green":
             extent.append(np.nanmax(np.abs(_mask_nonfinite(xs)), axis=(0, 1)))
     if cert is not None and cert.regional:
-        extent.append(cert.s * np.sqrt(np.diag(np.linalg.inv(cert.X))))
+        extent.append(np.sqrt(np.diag(np.linalg.inv(cert.X))))
     if extent:
         lim = 1.5 * np.max(np.stack(extent), axis=0)
         lim = np.where(np.isfinite(lim) & (lim > 0), lim, 1.0)
@@ -471,15 +471,13 @@ def phase_plane_figure(model, conv_inputs, div_inputs, N: int = 200, padding: in
     return fig
 
 
-def state_trajectories_figure(model, u, x0=None, eps: float = 0.1, true_converges=None,
-                              lim=None, title: str = ""):
+def state_trajectories_figure(model, u, x0=None, eps: float = 0.1, lim=None, title: str = ""):
     """State trajectories for inputs ``u`` (batch, T, nu) from ``x0`` (zero if None), in the
     phase plane (``nx == 2``) or over time (``nx == 1``), with the certified sets.
 
-    Colour: the model's verdict at the end (green: ‖x_N‖ ≤ eps, red: diverged). Start marker:
-    the true system's verdict from the same x0 when ``true_converges`` is given (o: converges,
-    x: diverges), else o. ``lim`` fixes the half-width of the axes per state; by default it
-    covers the converged trajectories and the certified set. ``None`` for models without a
+    Colour: the model's verdict at the end (green: ‖x_N‖ ≤ eps, red: diverged). ``lim`` fixes
+    the half-width of the axes per state; by default it covers the converged trajectories and
+    the certified set. ``None`` for models without a
     one- or two-dimensional state.
     """
     from matplotlib.lines import Line2D
@@ -497,18 +495,17 @@ def state_trajectories_figure(model, u, x0=None, eps: float = 0.1, true_converge
     fig, ax = plt.subplots(figsize=(8, 8) if nx == 2 else (10, 4))
     if cert is not None and cert.regional:
         plot_polytope(ax, cert.H, fill=True)
-        plot_ellipse(ax, cert.X, cert.s, fill=True)
-    for i, xi in enumerate(xs):
-        marker = "x" if true_converges is not None and not true_converges[i] else "o"
-        plot_state_trajectory(ax, xi, color="red" if diverged[i] else "green", marker=marker)
+        plot_ellipse(ax, cert.X, 1.0, fill=True, name=r"$x^\top X x \leq 1$")
+    for xi, div in zip(xs, diverged):
+        plot_state_trajectory(ax, xi, color="red" if div else "green", marker="o")
     if cert is not None and cert.regional:  # outlines again on top of the trajectories
         plot_polytope(ax, cert.H, fill=False, linetype="r-", name="_nolegend_")
-        plot_ellipse(ax, cert.X, cert.s, linetype="b-", name="_nolegend_")
+        plot_ellipse(ax, cert.X, 1.0, linetype="b-", name="_nolegend_")
     if lim is None:
         extent = [np.nanmax(np.abs(_mask_nonfinite(xs[~diverged])), axis=(0, 1))] \
             if (~diverged).any() else []
         if cert is not None and cert.regional:
-            extent.append(cert.s * np.sqrt(np.diag(np.linalg.inv(cert.X))))
+            extent.append(np.sqrt(np.diag(np.linalg.inv(cert.X))))
         lim = 1.5 * np.max(np.stack(extent), axis=0) if extent else np.ones(nx)
     lim = np.where(np.isfinite(lim) & (np.asarray(lim) > 0), lim, 1.0)
     if nx == 2:
@@ -522,9 +519,6 @@ def state_trajectories_figure(model, u, x0=None, eps: float = 0.1, true_converge
         ax.set_ylabel("x")
     handles = [Line2D([], [], color="green", label="model converges"),
                Line2D([], [], color="red", label="model diverges")]
-    if true_converges is not None:
-        handles += [Line2D([], [], color="k", marker="o", linestyle="", label="true system converges"),
-                    Line2D([], [], color="k", marker="x", linestyle="", label="true system diverges")]
     ax.legend(handles=handles + ax.get_legend_handles_labels()[0], loc="upper right", fontsize=8)
     ax.set_title(f"{title}: {int(diverged.sum())}/{len(xs)} diverge")
     ax.grid(alpha=0.3)
@@ -569,16 +563,14 @@ def time_series_figure(model, normalizer, conv, div, N: int = 200, padding: int 
 
 
 def sweep_figure(sweeps: dict):
-    """Diverged fraction over the violation factor, one panel per sweep (and the true system
-    in the ``input`` sweep); dotted line: critical factor."""
+    """Diverged fraction over the violation factor, one panel per sweep; dotted line:
+    critical factor."""
     titles = {"input": "test inputs amplified",
               "cert_input": r"inputs at factor $\cdot\,\sigma_U$",
               "cert_state": r"$x_0$ at factor $\cdot\,\partial\mathcal{E}$"}
     fig, axes = plt.subplots(1, len(sweeps), figsize=(5 * len(sweeps), 3.5), squeeze=False)
     for ax, (name, sw) in zip(axes[0], sweeps.items()):
         ax.semilogx(sw.factors, sw.model, "o-", label="model")
-        if sw.true is not None:
-            ax.semilogx(sw.factors, sw.true, "s--", label="true system")
         crit = sw.critical(sw.model, sw.factors)
         if crit is not None:
             ax.axvline(crit, color="k", linestyle=":", linewidth=1)
