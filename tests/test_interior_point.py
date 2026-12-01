@@ -112,6 +112,7 @@ def test_initialization_is_feasible_and_post_processing_enlarges_s(tmp_path):
     s_before = float(model.s)
     out = maximize_certificate(model)
     assert out["fit/s_trained"] == s_before and float(model.s) >= s_before
+    assert out["fit/s_gain"] == pytest.approx(float(model.s) / s_before)
     assert model.check_constraints()
 
 

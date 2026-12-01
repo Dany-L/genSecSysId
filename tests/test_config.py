@@ -36,8 +36,16 @@ def test_partial_nested_sections_keep_their_defaults():
     assert cfg.model.alpha.init == 0.99 and not cfg.model.alpha.trainable
     assert cfg.regularization.input.measure == "s" and cfg.regularization.input.weight == 1e-3
     assert cfg.train.interior_point.barrier_decay == 0.1
+    # an override of one field keeps the file's other fields, whatever they are
+    base = load_config(CONFIGS / "duffing_direct.yaml")
     over = load_config(CONFIGS / "duffing_direct.yaml", ["model.s.trainable=false"])
-    assert over.model.s.init == "max_input"
+    assert over.model.s.init == base.model.s.init and not over.model.s.trainable
+
+
+@pytest.mark.parametrize("init", [2.5, "2.5", "max_input"])
+def test_s_init_is_a_number_or_max_input(init):
+    cfg = config_from_dict({"model": {"s": {"init": init}}})
+    assert cfg.model.s.init == (init if init == "max_input" else 2.5)
 
 
 def test_numeric_strings_are_coerced():

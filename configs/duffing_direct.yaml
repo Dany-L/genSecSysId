@@ -41,7 +41,7 @@ regularization:
 
 train:
   method: direct
-  epochs: 5
+  epochs: 500
   lr: 1.0e-3
   grad_clip: 1.0
   lr_patience: 20

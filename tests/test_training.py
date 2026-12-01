@@ -87,10 +87,12 @@ def test_run_end_to_end(tmp_path, arm):
     cert = trained.certificate() if cls is not LSTM and cls is not FreeDRN else None
     if cert is not None and cert.regional:  # post-processing: MaxS on the trained matrices
         assert m["certificate/s"] >= result["final"]["fit/s_trained"] * (1 - 1e-9)
+        assert result["final"]["fit/s_gain"] == pytest.approx(
+            m["certificate/s"] / result["final"]["fit/s_trained"])
         np.testing.assert_allclose(reloaded.certificate().X, cert.X)
         assert reloaded.certificate().s == cert.s
     else:
-        assert "fit/s_trained" not in result["final"]
+        assert not {"fit/s_trained", "fit/s_gain"} & set(result["final"])
 
     if isinstance(trained, DirectDRN):  # the certificate holds after training, by construction
         mats = {k: v.detach().numpy() for k, v in trained.matrices().items()}

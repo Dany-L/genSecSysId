@@ -57,7 +57,8 @@ def test_post_processing_finds_a_larger_valid_certificate_and_keeps_the_model():
     np.testing.assert_allclose(trained.X, np.eye(2))
     out = maximize_certificate(model)
     cert = model.certificate()
-    assert out == {"fit/s_trained": pytest.approx(0.3)}
+    assert out == {"fit/s_trained": pytest.approx(0.3),
+                   "fit/s_gain": pytest.approx(cert.s / 0.3)}
     assert model.post_processed and trained.s < cert.s < 100  # finite: no global certificate
     assert cert.alpha == trained.alpha
     with torch.no_grad():
@@ -73,6 +74,7 @@ def test_the_trained_certificate_is_kept_if_max_s_is_not_larger():
     best = model.certificate().s
     assert model.maximize_s() is None  # already the largest: nothing new is stored
     assert model.certificate().s == best
+    assert maximize_certificate(model) == {"fit/s_trained": best, "fit/s_gain": 1.0}
 
 
 def test_post_processed_certificate_is_saved_and_old_checkpoints_load(tmp_path):

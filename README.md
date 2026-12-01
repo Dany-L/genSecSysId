@@ -109,7 +109,8 @@ Per epoch (step 0 = before training for `val/*`):
 
 End of training: `fit/{best_epoch, epochs, train_time, epoch_time, skipped_steps}`, for the
 interior point `fit/rollbacks`, and for both regional arms `fit/s_trained` (s before the
-post-training MaxS; `certificate/s` is the one after it).
+post-training MaxS; `certificate/s` is the one after it) and `fit/s_gain` (s after / s
+before: 1 if the trained certificate was already the largest one MaxS finds).
 
 Evaluation (`<cat>` = `id` or `ood`):
 
