@@ -272,14 +272,20 @@ def _norm(y_std):
 
 
 def test_extract_certificate_of_a_regional_model(srs):
-    """y_bar is the certified half-width in physical units; P = X^-1, L = H P."""
+    """y_bar is the certified half-width in physical units; E = {xᵀXx ≤ 1} is handed
+    over as {xᵀP⁻¹x ≤ s²} (P = X⁻¹/s²) with L = H P."""
+    from sysid.evaluation.stability import boundary_points
+
     torch.manual_seed(0)
     m = DirectDRN(1, 1, 2, 3, "regional", alpha=0.9, s=2.0)
     cert = srs.extract_certificate(m, _norm(0.1))
-    c = m.certificate()
+    c = m.certificate()  # after the post-training MaxS done by extract_certificate
     C = m.C.detach().numpy()
     assert cert["y_bar"] == pytest.approx(c.output_half_width(C, np.array([0.1])))
-    assert cert["s"] == pytest.approx(2.0) and cert["P"].shape == (2, 2)
+    assert cert["s"] == pytest.approx(c.s) and cert["P"].shape == (2, 2)
+    d = boundary_points(c.X, 20)  # ∂E is the boundary of the drawn ellipse
+    np.testing.assert_allclose(np.einsum("ni,ij,nj->n", d, np.linalg.inv(cert["P"]), d),
+                               cert["s"] ** 2)
     np.testing.assert_allclose(cert["L"] @ np.linalg.inv(cert["P"]), c.H)
     assert cert["y_bar_reliable"] is True
 

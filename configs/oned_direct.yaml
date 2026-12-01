@@ -38,9 +38,6 @@ train:
   early_stopping_patience: 200
   monitor: total
 
-evaluation:
-  true_dynamics: one_d
-
 mlflow:
   enabled: true
   experiment: oned

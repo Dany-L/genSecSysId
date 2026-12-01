@@ -92,27 +92,27 @@ def test_lstm_shapes():
 
 @pytest.mark.parametrize("certificate", ["regional", "global"])
 def test_certificate_view_of_the_direct_parametrization(certificate):
-    """X = s²I: E = {xᵀXx ≤ s²} is the unit ball and the margin is the input condition."""
+    """X = I: E = {xᵀXx ≤ 1} is the unit ball and the margin is the input condition."""
     model = DRN(1, 1, 2, 4, certificate, alpha=0.9, s=3.0)
     cert = model.certificate()
     assert cert.kind == certificate and cert.regional == (certificate == "regional")
-    np.testing.assert_allclose(cert.X, 9.0 * np.eye(2))
+    np.testing.assert_allclose(cert.X, np.eye(2))
     assert np.isclose(cert.sigma_u, 3.0 * np.sqrt(1 - 0.81))
     assert (np.abs(cert.H).sum() > 0) == (certificate == "regional")
     u = torch.tensor([[[1.0], [3.0]]], dtype=torch.float64)
     x = torch.tensor([[[0.0, 0.0], [0.5, 0.0]]], dtype=torch.float64)
-    c = cert.margin(u, x)  # ‖u‖² - s² + α² s² ‖x‖²
+    c = cert.margin(u, x)  # ‖u‖² - s²(1 - α² ‖x‖²)
     np.testing.assert_allclose(c.numpy(), [[1 - 9, 9 - 9 + 0.81 * 9 * 0.25]])
 
 
 def test_output_half_width():
-    cert = Certificate("regional", X=np.diag([4.0, 1.0]), H=np.zeros((1, 2)), s=2.0, alpha=0.9)
-    # {Cx : xᵀXx ≤ s²} with C = [1, 0]: |y| ≤ s / 2 = 1, times σ_y = 3
+    cert = Certificate("regional", X=np.diag([1.0, 0.25]), H=np.zeros((1, 2)), s=2.0, alpha=0.9)
+    # {Cx : xᵀXx ≤ 1} with C = [1, 0]: |y| ≤ 1 (s does not enter), times σ_y = 3
     assert np.isclose(cert.output_half_width(np.array([[1.0, 0.0]]), np.array([3.0])), 3.0)
 
 
 def test_output_set_membership_including_degenerate_sets():
-    cert = Certificate("regional", X=np.diag([4.0, 1.0]), H=np.zeros((1, 2)), s=2.0, alpha=0.9)
+    cert = Certificate("regional", X=np.diag([1.0, 0.25]), H=np.zeros((1, 2)), s=2.0, alpha=0.9)
     C = np.array([[1.0, 0.0]])  # |y| <= 1
     inside = cert.output_inside(C, np.array([[0.5], [0.99], [1.01], [np.nan]]))
     assert inside.tolist() == [True, True, False, False]

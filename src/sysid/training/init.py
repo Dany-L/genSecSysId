@@ -5,6 +5,8 @@
   in normalized output units, random B2, C2, D21. For the interior-point method a draw that
   violates the LMIs is repaired by :func:`bootstrap` (MaxS with D21 free), as in the
   reference runs.
+* :func:`identity_init_direct` (:class:`DirectDRN`) -- the same draw and bootstrap, mapped
+  into the direct parametrization with Γ⁻¹.
 * :func:`esn_init` (:class:`DirectDRN`, :class:`FreeDRN`) -- echo state network: random
   reservoirs, ridge readout for C, keep the best on validation.
 """
@@ -86,6 +88,56 @@ def bootstrap(model: LmiDRN) -> Dict[str, float]:
         raise RuntimeError("bootstrap SDP returned a certificate that fails the LMI check")
     logger.info("bootstrap: ‖D21‖ = %.4g, s = %.4g", float(model.D21.norm()), float(model.s))
     return {"bootstrap": 1.0, "s": float(model.s)}
+
+
+def identity_init_direct(model: DirectDRN, cfg: IdentityInit, normalizer: Normalizer,
+                         ts: float, seed: int) -> Dict[str, float]:
+    """The interior-point initialization, mapped into the direct parametrization.
+
+    1. :func:`identity_init` and :func:`bootstrap` on a free-matrix model, drawn from a
+       torch RNG seeded with ``seed`` like the interior-point run, so the same seed gives
+       the same initial matrices (A, B, B2, C, C2, D21) as that run.
+    2. MaxS gives the largest s for these matrices; the feasibility SDP at
+       ``cfg.direct_s_fraction`` · s gives an interior certificate (P, L, Λ). (Regional
+       only: without locality LMIs s merely scales the certificate and stays at s.init.)
+    3. In the paper's form, X = P⁻¹/s², Λ = M⁻¹/s², H = L P⁻¹, then
+       :meth:`DirectDRN.set_certified` (state transformation to X = I, θ̂ = Γ⁻¹).
+
+    The direct model then has the input-output behaviour of the interior-point model after
+    its initialization, in the coordinates x̃ = T x (TᵀT = X).
+    """
+    regional = model.certificate_kind == "regional"
+    lmi = LmiDRN(model.nu, model.ny, model.nx, model.nz, model.certificate_kind,
+                 alpha=float(model.alpha), s=float(model.s))
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(seed)
+        identity_init(lmi, cfg, normalizer, ts)
+    info: Dict[str, float] = {}
+    if cfg.bootstrap:
+        info.update(bootstrap(lmi))
+    plant = lmi.plant()
+    if regional:
+        top = plant.max_s()
+        if top is None:
+            raise RuntimeError("identity init: the drawn matrices admit no regional "
+                               "certificate (enable init.identity.bootstrap)")
+        s = cfg.direct_s_fraction * top.s
+        info["s_max"] = top.s
+    else:
+        s = float(model.s)
+    sol = plant.feasibility(s)
+    if sol is None:
+        raise RuntimeError(f"identity init: no certificate at s = {s:.4g}")
+    P_inv = np.linalg.inv(sol.P)
+    err = model.set_certified({k: v.detach() for k, v in lmi.matrices().items()},
+                              X=P_inv / s**2, Lam=1.0 / (np.diag(sol.M) * s**2),
+                              H=sol.L @ P_inv, s=s, alpha=float(lmi.alpha))
+    if err > 1e-8:
+        raise RuntimeError(f"identity init: Γ⁻¹ reproduces the matrices only to {err:.2e}")
+    logger.info("identity init (direct): s = %.4g (%s), Γ⁻¹ error %.1e", s,
+                f"{cfg.direct_s_fraction:g} of MaxS {info['s_max']:.4g}" if regional
+                else "s.init", err)
+    return {**info, "s": s, "gamma_inverse_error": err}
 
 
 # --------------------------------------------------------------------------- ESN

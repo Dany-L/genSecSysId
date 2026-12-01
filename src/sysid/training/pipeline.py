@@ -14,7 +14,8 @@ import yaml
 from ..config import Config
 from ..data import Normalizer, Split, load_dataset, max_input_norm, save_json
 from ..models import DirectDRN, FreeDRN, LmiDRN, build_model, save_model
-from .init import bootstrap, esn_init, identity_init
+from .init import bootstrap, esn_init, identity_init, identity_init_direct
+from .postprocess import maximize_certificate
 from .trainer import Tracker, flatten, fit, validate
 
 logger = logging.getLogger(__name__)
@@ -30,9 +31,11 @@ def initialize(model, cfg: Config, data: Dict[str, Split], normalizer: Normalize
     """Apply ``init.method`` to ``model`` in place; returns a summary."""
     method = cfg.init.method
     if method == "identity":
+        if isinstance(model, DirectDRN):
+            return {"method": "identity", **identity_init_direct(
+                model, cfg.init.identity, normalizer, cfg.data.sampling_time, cfg.seed)}
         if not isinstance(model, FreeDRN):
-            raise ValueError("init.method 'identity' needs a free-matrix DRN "
-                             "(certificate 'none' or train.method 'interior_point')")
+            raise ValueError("init.method 'identity' needs a DRN")
         identity_init(model, cfg.init.identity, normalizer, cfg.data.sampling_time)
         info: Dict[str, Any] = {"method": "identity"}
         if isinstance(model, LmiDRN) and cfg.init.identity.bootstrap:
@@ -126,8 +129,7 @@ def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = Tru
 
         result = fit(model, cfg, data["train"], data["validation"], tracker)
         final = dict(result["fit"])
-        if result["interior_point"] is not None:
-            final.update(result["interior_point"].finalize())
+        final.update(maximize_certificate(model))  # post-processing (regional certificates)
         tracker.metrics(final)
 
         model.cpu()

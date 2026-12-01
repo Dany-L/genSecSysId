@@ -59,7 +59,8 @@ def test_numeric_strings_are_coerced():
     ({"train": {"method": "interior_point"}, "model": {"certificate": "none"},
       "init": {"method": "identity"}}, "needs a certificate"),
     ({"train": {"method": "interior_point"}, "init": {"method": "esn"}}, "feasible start"),
-    ({"init": {"method": "identity"}}, "direct parametrization"),
+    ({"init": {"method": "identity", "identity": {"direct_s_fraction": 1.5}}},
+     "direct_s_fraction"),
     ({"model": {"type": "lstm"}}, "init.method 'random'"),
     ({"data": {"sequence_length": 50, "washout": 50}}, "washout"),
 ])
@@ -129,3 +130,19 @@ def test_every_task_of_the_shipped_sweep_is_a_valid_config():
     assert arms == {("drn", "regional", "interior_point"), ("drn", "global", "interior_point"),
                     ("drn", "none", "direct"), ("drn", "regional", "direct"),
                     ("lstm", "-", "direct")}
+
+
+def test_removed_keys_of_saved_runs_are_dropped(caplog):
+    """Configs saved with older runs still load; a typo is still an error."""
+    cfg = config_from_dict({"evaluation": {"true_dynamics": None, "eps": 0.2}})
+    assert cfg.evaluation.eps == 0.2
+    with caplog.at_level("WARNING", logger="sysid.config"):
+        config_from_dict({"evaluation": {"true_dynamics": "duffing"}})
+    assert "true_dynamics was removed" in caplog.text
+    with pytest.raises(ValueError, match="unknown key"):
+        config_from_dict({"evaluation": {"true_dynamic": None}})
+
+
+def test_identity_init_is_allowed_for_the_direct_parametrization():
+    cfg = config_from_dict({"init": {"method": "identity"}, "train": {"method": "direct"}})
+    assert cfg.init.method == "identity" and cfg.init.identity.direct_s_fraction == 0.9

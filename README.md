@@ -13,15 +13,16 @@ holds complementary MATLAB scripts and `references.bib` the literature.
 x_{k+1} = A x_k + B u_k + B2 w_k,    y_k = C x_k,    w_k = dzn(C2 x_k + D21 u_k)
 ```
 
-A regional certificate (Theorem 1) states: the ellipsoid E = {x : xᵀXx ≤ s²} is forward
-invariant for inputs ‖u_k‖² ≤ s² − α² x_kᵀX x_k, and the outputs stay in {Cx : x ∈ E}.
-Every model reports its certificate the same way (`model.certificate()` →
-`sysid.models.Certificate` with `X, H, s, alpha`).
+A regional certificate (Theorem 1, Lyapunov function V(x) = xᵀXx) states: the ellipsoid
+E = {x : xᵀXx ≤ 1} is forward invariant for inputs ‖u_k‖² ≤ s²(1 − α² x_kᵀXx_k), and the
+outputs stay in {Cx : x ∈ E}. Every model reports its certificate in this form
+(`model.certificate()` → `sysid.models.Certificate` with `X, H, s, alpha`): the direct
+parametrization has X = I (E is the unit ball), the interior-point model X = P⁻¹/s².
 
 | arm | config | training |
 |---|---|---|
-| regional, direct parametrization | `model.certificate: regional`, `train.method: direct` | (A, B, B2, C2, D21) = Γ(θ̂) satisfies the certificate for every θ̂ (X = s²I); plain Adam, ESN initialization |
-| regional, interior point | `model.certificate: regional`, `train.method: interior_point` | free matrices and certificate variables (P, L, Λ, s, α); log-det barrier, repair / rollback, MaxS when the data breaches the input condition; identity initialization with the D21 bootstrap |
+| regional, direct parametrization | `model.certificate: regional`, `train.method: direct` | (A, B, B2, C2, D21) = Γ(θ̂) satisfies the certificate for every θ̂ (X = I); plain Adam; ESN initialization, or the interior-point initialization mapped through Γ⁻¹ (`init.method: identity`); post-training MaxS |
+| regional, interior point | `model.certificate: regional`, `train.method: interior_point` | free matrices and certificate variables (P, L, Λ, s, α); log-det barrier, repair / rollback, MaxS when the data breaches the input condition; identity initialization with the D21 bootstrap; post-training MaxS |
 | global (baseline) | `model.certificate: global` | H = 0, the standard sector condition; either method |
 | unconstrained | `model.certificate: none` | free matrices, plain Adam |
 | LSTM | `model.type: lstm` | plain Adam |
@@ -30,6 +31,27 @@ The interior-point method is the algorithm of the best regional Duffing model so
 (run `3915a97b4fcd4c91a8101da09ccba3ce`, duffing-soft-12); `configs/duffing_interior_point.yaml`
 reproduces its setup and `tests/test_interior_point.py` pins the implementation to the one
 that trained it.
+
+**Identity initialization of the direct parametrization.** `init.method: identity` with
+`train.method: direct` starts from the interior-point initialization: the same identity
+draw (same seed, same matrices) and D21 bootstrap, then a certificate at
+`init.identity.direct_s_fraction` (0.9) of the largest s. The state is transformed so that
+this certificate has X = I, and θ̂ = Γ⁻¹(A, B, B2, C2, D21) (`sysid.models.parametrization.gamma_inverse`;
+Γ is surjective, not injective, so this is one preimage). The fraction keeps the start away
+from the boundary, where z = h/√(1 − ‖h‖²) blows up. The identity A has ρ(A) close to 1, so
+it needs `model.alpha.init: 0.9999` as the interior-point config.
+
+**Post-processing.** Training ends with *a* certificate, not necessarily the largest one for
+the trained matrices: the barrier only ever pushes s down, and the direct parametrization
+ties the certificate to X = I and the trained s. After training, both regional arms solve
+MaxS (`sysid.training.maximize_certificate`): the matrices (A, B, B2, C2, D21) and α stay
+fixed, and s is maximized over the certificate variables (X, Λ, H). The predictions do not
+change. The interior-point model writes the result into (P, L, Λ, s); the direct model
+stores it next to θ̂ (in `model.pt`) and reports it instead of the X = I certificate if it is
+larger. For the direct model this matters: the 500-epoch run of `configs/duffing_direct.yaml`
+goes from s = 8.4 to 40.0 (σ_U 0.74 → 3.5). If the matrices satisfy the global sector
+condition, s is unbounded and MaxS stops at the solver's bound 1/√1e-6 ≈ 1000 (logged as a
+warning).
 
 ## Objective
 
@@ -55,7 +77,7 @@ schedule and the best checkpoint.
 pip install -e ".[dev]"            # cvxpy; the interior-point SDPs also need MOSEK (pip install mosek)
 python scripts/train.py --config configs/duffing_interior_point.yaml
 python scripts/train.py --config configs/duffing_direct.yaml --set model.nx=4 train.lr=1e-3
-python scripts/evaluate.py --run-id <id> [--tracking-uri <uri>] [--data <folder>] [--true-dynamics duffing]
+python scripts/evaluate.py --run-id <id> [--tracking-uri <uri>] [--data <folder>]
 python scripts/sweep.py --sweep-config configs/sweep_duffing.yaml [--task-id i]
 bash slurm/submit_sweep.sh configs/sweep_duffing.yaml
 pytest
@@ -64,8 +86,10 @@ pytest
 `train.py` trains, saves `model.pt`, `config.yaml`, `results.json` to `output_dir/<run id>/`
 and evaluates on `<data.path>/test` (and on the `ood` sibling folder if it exists), all in
 one MLflow run. `evaluate.py` evaluates an existing run, also one trained before this
-package merged with `regstab` (`sysid.legacy` converts the old checkpoints; interior-point
-runs get the post-training MaxS certificate). Unknown config keys are errors.
+package merged with `regstab` (`sysid.legacy` converts the old checkpoints). Runs whose
+certificate was not post-processed (pre-merge interior-point runs, direct runs from before the
+post-processing) get MaxS first. Unknown config keys are errors; keys that were removed
+(`evaluation.true_dynamics`) are dropped when an older run is loaded.
 
 ## What is logged to MLflow
 
@@ -83,8 +107,9 @@ Per epoch (step 0 = before training for `val/*`):
 | `val/loss`, `val/loss_div`, `val/loss_div_rel`, `val/monitor` | validation (full trajectories); `monitor` picks the LR schedule and the best checkpoint |
 | `ip/barrier`, `ip/barrier_weight`, `ip/rollbacks`, `ip/max_s_solves`, `ip/input_margin` | interior point: weighted barrier, its weight, rollbacks this epoch, MaxS solves so far, max cₖ on the training data (> 0 triggers MaxS) |
 
-End of training: `fit/{best_epoch, epochs, train_time, epoch_time, skipped_steps}`, and for the
-interior point `fit/rollbacks` and `fit/s_trained` (s before the post-training MaxS).
+End of training: `fit/{best_epoch, epochs, train_time, epoch_time, skipped_steps}`, for the
+interior point `fit/rollbacks`, and for both regional arms `fit/s_trained` (s before the
+post-training MaxS; `certificate/s` is the one after it).
 
 Evaluation (`<cat>` = `id` or `ood`):
 
@@ -94,8 +119,8 @@ Evaluation (`<cat>` = `id` or `ood`):
 | `<cat>/{conv,div}/{n_traj,n_diverged,n_converged}` | each test input, then `evaluation.padding` zero-input steps: diverged if ‖x_N‖ > `evaluation.eps` (the output for the LSTM) |
 | `<cat>/stability_agreement` | fraction of test trajectories whose behaviour (converge / diverge) the model reproduces |
 | `<cat>/{conv,div}/n_inadmissible`, `<cat>/conv/{input,output}_coverage` | regional certificate: trajectories whose input left the admissible set, admissible fraction of steps, measured outputs inside {Cx : x ∈ E} |
-| `certificate/{s,alpha,sigma_u,y_bar,sigma_over_umax,ybar_over_ymax}` | the final certificate (after MaxS for the interior point), absolute and relative to the test data |
-| `rv/input/critical_factor` (`true_critical_factor` with `evaluation.true_dynamics`) | smallest amplification of the test inputs at which a trajectory diverges |
+| `certificate/{s,alpha,sigma_u,y_bar,sigma_over_umax,ybar_over_ymax}` | the final certificate (after the post-training MaxS), absolute and relative to the test data |
+| `rv/input/critical_factor` | smallest amplification of the test inputs at which a trajectory diverges |
 | `rv/cert_input/critical_factor`, `rv/cert_state/critical_factor` | the same with the certificate as reference: input peak = factor · σ_U, or x0 at factor × the boundary of E. Up to 1 nothing can diverge, so a value near 1 means a tight certificate |
 | `rv/*/stable_up_to` | largest factor below which nothing diverged (the largest tested if nothing did), always present so runs can be sorted |
 
@@ -107,8 +132,8 @@ Artifacts: `model.pt`, `config.yaml`, `results.json` (per-epoch history) and, un
 | `test_trajectories/predictions_{conv,div}` | test trajectory 0 (always) and four random others: measured vs predicted output (±ȳ), and the input |
 | `test_trajectories/phase_plane_{conv,div}` | every test trajectory in the state space, driven by its input and then zero input; green/red: the model converges/diverges (the counts of `n_diverged`) |
 | `test_trajectories/outputs_zero_input_tail` | outputs of five converging and five diverging test inputs followed by zero input |
-| `initial_states/phase_plane` (`id`) | random initial states, zero input; with `evaluation.true_dynamics` the start marker shows the true system's verdict from the same x0 |
-| `violation/sweeps` (`id`) | diverged fraction over the violation factor, model and true system |
+| `initial_states/phase_plane` (`id`) | random initial states, zero input; green/red: the model converges/diverges |
+| `violation/sweeps` (`id`) | diverged fraction over the violation factor, one panel per sweep |
 
 `evaluation.json` holds the metrics and the diverged fraction per factor of every sweep.
 

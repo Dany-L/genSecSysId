@@ -16,9 +16,9 @@ Violation-factor sweeps (:func:`violation_sweeps`)
     diverged fraction per factor.
 
     * ``input``      -- test inputs amplified by the factor, from x0 = 0. Same reference for
-      every model, and comparable to the true system when its dynamics are known.
+      every model.
     * ``cert_input`` -- test inputs rescaled to peak ‖u‖ = factor · σ_U from x0 = 0, with
-      σ_U = s√(1 - α²) the input radius admissible everywhere in E = {x : xᵀXx ≤ s²}.
+      σ_U = s√(1 - α²) the input radius admissible everywhere in E = {x : xᵀXx ≤ 1}.
     * ``cert_state`` -- x0 on the boundary of factor · E, zero input.
 
     The two ``cert_*`` sweeps exist for regional certificates only. Up to factor 1 the
@@ -38,7 +38,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 import torch
 
-from ..data import Normalizer, Split, Trajectories
+from ..data import Split, Trajectories
 
 Tensor = torch.Tensor
 
@@ -112,17 +112,14 @@ def divergence_counts(model, split: Split, padding: int = 500, eps: float = 0.1
 
 @dataclass
 class Sweep:
-    """Fraction of diverged trajectories per factor (model and, optionally, true system)."""
+    """Fraction of diverged trajectories per factor."""
 
     factors: List[float]
     model: List[float]
-    true: Optional[List[float]] = None
 
     @staticmethod
-    def critical(fracs: Optional[Sequence[float]], factors):
+    def critical(fracs: Sequence[float], factors) -> Optional[float]:
         """Smallest factor with a diverged trajectory; ``None`` if none diverged."""
-        if fracs is None:
-            return None
         return next((f for f, p in zip(factors, fracs) if p > 0), None)
 
     @staticmethod
@@ -138,43 +135,34 @@ class Sweep:
         return stable
 
     def metrics(self, prefix: str) -> Dict[str, float]:
-        """``critical_factor`` (only if something diverged) and ``stable_up_to``, for the
-        model and, if simulated, the true system (``true_*``)."""
+        """``critical_factor`` (only if something diverged) and ``stable_up_to``."""
         out = {f"{prefix}/stable_up_to": self.stable_up_to(self.model, self.factors)}
         crit = self.critical(self.model, self.factors)
         if crit is not None:
             out[f"{prefix}/critical_factor"] = crit
-        if self.true is not None:
-            out[f"{prefix}/true_stable_up_to"] = self.stable_up_to(self.true, self.factors)
-            crit_true = self.critical(self.true, self.factors)
-            if crit_true is not None:
-                out[f"{prefix}/true_critical_factor"] = crit_true
         return out
 
 
-def _true_diverged(spec, u_phys: np.ndarray, eps: float, thresh: float) -> bool:
-    X, _, diverged = spec.simulate(np.zeros(spec.state_dim), u_phys, diverge_thresh=thresh)
-    return bool(diverged or not np.isfinite(X[-1]).all() or np.linalg.norm(X[-1]) > eps)
+def boundary_points(X: np.ndarray, n: int, seed: int = 0) -> np.ndarray:
+    """``n`` random points d on ∂E = {x : xᵀXx = 1}: unit directions mapped through
+    X^{-1/2} (Cholesky X = L Lᵀ, d = L⁻ᵀz)."""
+    z = np.random.default_rng(seed).standard_normal((n, X.shape[0]))
+    z /= np.linalg.norm(z, axis=1, keepdims=True)
+    return np.linalg.solve(np.linalg.cholesky(X).T, z.T).T
 
 
 def violation_sweeps(
     model,
     test: Trajectories,
-    normalizer: Normalizer,
     factors: Sequence[float],
     n_traj: int = 20,
     horizon: int = 400,
     padding: int = 500,
     eps: float = 0.1,
-    true_dynamics=None,
     seed: int = 0,
 ) -> Dict[str, Sweep]:
-    """Run the sweeps on the first ``n_traj`` (normalized) test inputs, ``horizon`` steps each.
-
-    ``true_dynamics`` (a :class:`~sysid.evaluation.true_dynamics.TrueDynamicsSpec`) adds the
-    true system to the ``input`` sweep. Both start at x0 = 0, which is the same point in the
-    model's and in the physical coordinates.
-    """
+    """Run the sweeps on the first ``n_traj`` (normalized) test inputs, ``horizon`` steps
+    each."""
     factors = sorted(float(f) for f in factors)
     base = [u[:horizon] for u in test.u[:n_traj]]
     sweeps: Dict[str, Sweep] = {}
@@ -182,19 +170,7 @@ def violation_sweeps(
     def run_inputs(scaled: List[np.ndarray]) -> float:
         return float((final_norm(model, with_zero_tail(scaled, padding)) > eps).mean())
 
-    model_fracs, true_fracs = [], [] if true_dynamics is not None else None
-    for f in factors:
-        scaled = [f * u for u in base]
-        model_fracs.append(run_inputs(scaled))
-        if true_dynamics is not None:
-            thresh = 10.0 * max(1.0, float(np.abs(np.concatenate(test.y)).max())
-                                * float(np.max(normalizer.y_std)))
-            flags = [_true_diverged(true_dynamics,
-                                    np.concatenate([normalizer.u_inverse(u)[:, 0],
-                                                    np.zeros(padding)]), eps, thresh)
-                     for u in scaled]
-            true_fracs.append(float(np.mean(flags)))
-    sweeps["input"] = Sweep(factors, model_fracs, true_fracs)
+    sweeps["input"] = Sweep(factors, [run_inputs([f * u for u in base]) for f in factors])
 
     cert = model.certificate() if hasattr(model, "certificate") else None
     if cert is None or not cert.regional:
@@ -204,17 +180,11 @@ def violation_sweeps(
     sweeps["cert_input"] = Sweep(factors, [
         run_inputs([f * cert.sigma_u * u / p for u, p in zip(base, peaks)]) for f in factors])
 
-    # x0 on {xᵀXx = (f s)²}: unit directions mapped through X^{-1/2}
-    rng = np.random.default_rng(seed)
-    z = rng.standard_normal((n_traj, cert.X.shape[0]))
-    z /= np.linalg.norm(z, axis=1, keepdims=True)
-    Lx = np.linalg.cholesky(cert.X)
-    directions = np.linalg.solve(Lx.T, z.T).T  # dᵀ X d = 1
+    boundary = boundary_points(cert.X, n_traj, seed)  # x0 = f·d on f·∂E
     u0 = torch.zeros(n_traj, horizon + padding, base[0].shape[1], dtype=torch.float64)
-    radius = cert.s
     state_fracs = []
     for f in factors:
-        x0 = torch.as_tensor(f * radius * directions, dtype=torch.float64)
+        x0 = torch.as_tensor(f * boundary, dtype=torch.float64)
         state_fracs.append(float((final_norm(model, u0, x0) > eps).mean()))
     sweeps["cert_state"] = Sweep(factors, state_fracs)
     return sweeps
@@ -234,8 +204,4 @@ def sweep_table(sweeps: Dict[str, Sweep]) -> Dict[str, dict]:
         crit = Sweep.critical(s.model, s.factors)
         out[name] = {"factors": s.factors, "diverged_frac": s.model,
                      "critical_factor": math.inf if crit is None else crit}
-        if s.true is not None:
-            crit_t = Sweep.critical(s.true, s.factors)
-            out[name].update({"true_diverged_frac": s.true,
-                              "true_critical_factor": math.inf if crit_t is None else crit_t})
     return out

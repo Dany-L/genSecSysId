@@ -24,7 +24,8 @@ import numpy as np
 import torch
 from torch import nn
 
-from .parametrization import free_parameter_shapes, gamma
+from ..optimization.sdp import CertificateSolution, LurePlant
+from .parametrization import free_parameter_shapes, gamma, gamma_inverse
 
 Tensor = torch.Tensor
 MATRICES = ("A", "B", "B2", "C", "C2", "D21")
@@ -69,12 +70,16 @@ def simulate(
 
 @dataclass
 class Certificate:
-    """Regional (or global) stability certificate of a DRN, in normalized units.
+    """Regional (or global) stability certificate of a DRN in normalized units, in the form
+    of the paper (Theorem 1, Lyapunov function V(x) = xᵀXx):
 
-    * invariant set E = {x : xᵀ X x ≤ s²},
-    * admissible inputs ‖u_k‖² ≤ s² - α² x_kᵀ X x_k (margin :meth:`margin` ≤ 0),
+    * invariant set E = {x : xᵀXx ≤ 1},
+    * admissible inputs ‖u_k‖² ≤ s²(1 - α² x_kᵀXx_k) (margin :meth:`margin` ≤ 0),
     * locality polytope {x : |h_i x| ≤ 1} ⊇ E, on which the generalized sector condition of
       the deadzone holds.
+
+    The direct parametrization has X = I, so E is the unit ball. The interior-point model
+    writes its LMIs in P with E = {xᵀP⁻¹x ≤ s²}, i.e. X = P⁻¹/s².
 
     ``kind == "global"`` (H = 0) is the standard sector condition: the model is globally
     stable and every input is admissible, so X and s carry no regional meaning.
@@ -86,6 +91,13 @@ class Certificate:
     s: float
     alpha: float
 
+    @classmethod
+    def from_lmi(cls, kind: str, P: np.ndarray, L: np.ndarray, s: float,
+                 alpha: float) -> "Certificate":
+        """From the interior-point variables, E = {xᵀP⁻¹x ≤ s²} and H = L P⁻¹: X = P⁻¹/s²."""
+        P_inv = np.linalg.inv(P)
+        return cls(kind, X=P_inv / s**2, H=L @ P_inv, s=s, alpha=alpha)
+
     @property
     def regional(self) -> bool:
         return self.kind == "regional"
@@ -96,16 +108,16 @@ class Certificate:
         return abs(self.s) * math.sqrt(max(1.0 - self.alpha**2, 0.0))
 
     def margin(self, u: Tensor, x: Tensor) -> Tensor:
-        """c_k = ‖u_k‖² - s² + α² x_kᵀ X x_k for u (batch, N, nu) and x (batch, ≥N, nx)."""
+        """c_k = ‖u_k‖² - s²(1 - α² x_kᵀXx_k) for u (batch, N, nu) and x (batch, ≥N, nx)."""
         x = x[:, : u.shape[1]]
         X = torch.as_tensor(self.X, dtype=x.dtype, device=x.device)
         quad = torch.einsum("bti,ij,btj->bt", x, X, x)
-        return (u**2).sum(-1) - self.s**2 + self.alpha**2 * quad
+        return (u**2).sum(-1) - self.s**2 * (1.0 - self.alpha**2 * quad)
 
     def output_inside(self, C: np.ndarray, y: np.ndarray, tol: float = 1e-9) -> np.ndarray:
         """Which outputs y (…, ny) lie in {Cx : x ∈ E} (same units as C); NaN y -> False.
 
-        y is inside iff it is in the range of C and min {xᵀXx : Cx = y} = yᵀ(MMᵀ)⁺y ≤ s² with
+        y is inside iff it is in the range of C and min {xᵀXx : Cx = y} = yᵀ(MMᵀ)⁺y ≤ 1 with
         M = C R⁻¹, X = RᵀR. This also covers a degenerate output set (ny > nx).
         """
         R = np.linalg.cholesky(self.X).T
@@ -116,16 +128,16 @@ class Certificate:
             q = np.einsum("...i,ij,...j->...", y, G, y)
             in_range = np.linalg.norm(y - y @ (M @ M.T @ G).T, axis=-1) <= tol * (
                 1.0 + np.linalg.norm(y, axis=-1))
-        return np.isfinite(q) & in_range & (q <= self.s**2)
+        return np.isfinite(q) & in_range & (q <= 1.0)
 
     def output_half_width(self, C: np.ndarray, y_scale: np.ndarray) -> float:
         """ȳ: half-width of the certified output set {Cx : x ∈ E} in physical units.
 
-        Worst output direction, √λ_min(W) with W = s² S C X⁻¹ Cᵀ S and S = diag(y_scale);
-        for one output this is s·σ_y·√(C X⁻¹ Cᵀ).
+        Worst output direction, √λ_min(W) with W = S C X⁻¹ Cᵀ S and S = diag(y_scale);
+        for one output this is σ_y·√(C X⁻¹ Cᵀ).
         """
         S = np.diag(np.asarray(y_scale, dtype=float).reshape(-1))
-        W = self.s**2 * S @ C @ np.linalg.inv(self.X) @ C.T @ S
+        W = S @ C @ np.linalg.inv(self.X) @ C.T @ S
         return float(np.sqrt(max(np.linalg.eigvalsh(0.5 * (W + W.T))[0], 0.0)))
 
 
@@ -198,6 +210,12 @@ class DirectDRN(DRN):
     ``certificate``: ``regional`` (H from z, ‖h_i‖ < 1) or ``global`` (H = 0). α = sigmoid(α̂)
     and s = exp(ŝ) are parameters; whether they are trained is set by ``train_alpha`` /
     ``train_s``. C is free.
+
+    After training, :meth:`maximize_s` may find a larger certificate for the trained matrices
+    (post-processing). It is stored in the buffers ``cert_X``, ``cert_H``, ``cert_s`` (saved
+    with the model; ``cert_s`` is 0 while there is none) and returned by
+    :meth:`certificate` instead of the parametrization's. Changing θ̂ or switching to
+    training mode drops it, since it only holds for the matrices it was computed for.
     """
 
     def __init__(self, nu: int, ny: int, nx: int, nz: int, certificate: str = "regional",
@@ -217,6 +235,9 @@ class DirectDRN(DRN):
             {k: nn.Parameter(torch.zeros(*v, dtype=dt)) for k, v in shapes.items()})
         self.alpha_raw = nn.Parameter(torch.tensor(_logit(alpha), dtype=dt), train_alpha)
         self.log_s = nn.Parameter(torch.tensor(math.log(s), dtype=dt), train_s)
+        self.register_buffer("cert_X", torch.eye(nx, dtype=dt))
+        self.register_buffer("cert_H", torch.zeros(nz, nx, dtype=dt))
+        self.register_buffer("cert_s", torch.zeros((), dtype=dt))
         self.sample_free_parameters(scale=0.1)
 
     @property
@@ -237,11 +258,90 @@ class DirectDRN(DRN):
         return mats
 
     @torch.no_grad()
+    def set_certified(self, mats: Dict[str, Tensor], X: Tensor, Lam: Tensor, H: Tensor,
+                      s: float, alpha: float) -> float:
+        """Set θ̂, α, s and C to a DRN (A, B, B2, C, C2, D21) that carries a strict
+        certificate in the paper's form: E = {xᵀXx ≤ 1}, multipliers Λ = diag(``Lam``) and
+        H, for this α and s.
+
+        Γ needs X = I, so the state is transformed first: x̃ = T x with TᵀT = X gives
+        (TAT⁻¹, TB, TB2, CT⁻¹, C2T⁻¹, D21) and HT⁻¹, the same input-output map with the unit
+        ball as invariant set. Then θ̂ = Γ⁻¹ (:func:`gamma_inverse`). Returns the largest
+        deviation of Γ(θ̂) from the transformed matrices, relative to their size.
+        """
+        like = dict(dtype=torch.float64, device=self.C.device)
+        X, Lam, H = (torch.as_tensor(v, **like) for v in (X, Lam, H))
+        m = {k: torch.as_tensor(mats[k], **like) for k in MATRICES}
+        T = torch.linalg.cholesky(0.5 * (X + X.T)).T  # X = TᵀT
+        T_inv = torch.linalg.inv(T)
+        target = {"A": T @ m["A"] @ T_inv, "B": T @ m["B"], "B2": T @ m["B2"],
+                  "C2": m["C2"] @ T_inv, "D21": m["D21"]}
+        theta = gamma_inverse(target, Lam, H @ T_inv, alpha, s,
+                              regional=self.certificate_kind == "regional", eps=self.eps)
+        for k, v in theta.items():
+            self.theta[k].copy_(v)
+        self.alpha_raw.fill_(_logit(alpha))
+        self.log_s.fill_(math.log(s))
+        self.C.copy_(m["C"] @ T_inv)
+        self.drop_post_processing()
+        got = self._gamma()
+        return max(float((got[k] - v).abs().max() / v.abs().max().clamp_min(1e-300))
+                   for k, v in target.items() if v.numel())
+
+    @property
+    def post_processed(self) -> bool:
+        """Whether :meth:`maximize_s` stored a larger certificate."""
+        return bool(self.cert_s > 0)
+
+    @torch.no_grad()
     def certificate(self) -> Certificate:
+        if self.post_processed:
+            return Certificate(self.certificate_kind, X=self.cert_X.cpu().numpy(),
+                               H=self.cert_H.cpu().numpy(), s=float(self.cert_s),
+                               alpha=float(self.alpha))
         mats = self._gamma()
-        s = float(self.s)
-        return Certificate(self.certificate_kind, X=s**2 * np.eye(self.nx),
-                           H=mats["H"].cpu().numpy(), s=s, alpha=float(self.alpha))
+        return Certificate(self.certificate_kind, X=np.eye(self.nx), H=mats["H"].cpu().numpy(),
+                           s=float(self.s), alpha=float(self.alpha))
+
+    @torch.no_grad()
+    def maximize_s(self) -> Optional[CertificateSolution]:
+        """Post-processing: the largest regional certificate of the trained matrices.
+
+        Γ certifies (A, B, B2, C2, D21) with X = I and the trained s, which need not be the
+        largest s for these matrices. MaxS (:meth:`LurePlant.max_s`) keeps the matrices and α
+        fixed and frees X, Λ, H and s. Its certificate is stored if s grows and the LMIs hold
+        numerically; the model and its predictions do not change. Returns the stored
+        solution, else ``None`` (global certificate, MaxS infeasible or not larger).
+        """
+        if self.certificate_kind != "regional":
+            return None
+        m = self.matrices()
+        plant = LurePlant.from_matrices(m["A"], m["B"], m["B2"], m["C2"], m["D21"],
+                                        float(self.alpha))
+        sol = plant.max_s()
+        if sol is None or sol.s <= self.certificate().s or not plant.holds(sol):
+            return None
+        cert = Certificate.from_lmi(self.certificate_kind, sol.P, sol.L, sol.s,
+                                    float(self.alpha))
+        self.cert_X.copy_(torch.as_tensor(cert.X))
+        self.cert_H.copy_(torch.as_tensor(cert.H))
+        self.cert_s.fill_(cert.s)
+        return sol
+
+    def drop_post_processing(self) -> None:
+        """Forget the certificate of :meth:`maximize_s` (it belongs to the old θ̂)."""
+        self.cert_s.fill_(0.0)
+
+    def train(self, mode: bool = True):
+        if mode:
+            self.drop_post_processing()
+        return super().train(mode)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # checkpoints from before the post-processing have no stored certificate
+        for name in ("cert_X", "cert_H", "cert_s"):
+            state_dict.setdefault(prefix + name, getattr(self, name).clone())
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     @torch.no_grad()
     def sample_free_parameters(self, scale: float = 0.1, generator: Optional[torch.Generator] = None):
@@ -254,3 +354,4 @@ class DirectDRN(DRN):
         for k, p in self.theta.items():
             std = 1.0 if k in ("d", "z") else scale
             p.copy_(torch.randn(p.shape, generator=generator, dtype=p.dtype) * std)
+        self.drop_post_processing()

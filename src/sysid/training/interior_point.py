@@ -20,8 +20,8 @@ and per epoch:
   rate); training stops once w reaches ``min_barrier_weight``.
 
 After training, MaxS without floor sets the largest regional certificate of the final θ
-(:meth:`InteriorPoint.finalize`). This is the algorithm of the reference regional model
-(duffing-soft-12, run 3915a97b).
+(:func:`sysid.training.maximize_certificate`, shared with the direct parametrization). This
+is the algorithm of the reference regional model (duffing-soft-12, run 3915a97b).
 """
 
 from __future__ import annotations
@@ -128,20 +128,3 @@ class InteriorPoint:
         if self.model.regional:
             out["ip/max_s_solves"] = self.max_s_solves
         return out
-
-    # ---------------------------------------------------------------- after training
-
-    def finalize(self) -> Dict[str, float]:
-        """Largest regional certificate of the trained θ (MaxS, no input floor)."""
-        m = self.model
-        if not m.regional:
-            return {}
-        s_trained = abs(float(m.s))
-        sol = m.maximize_s()
-        if sol is None:
-            logger.warning("post-training MaxS failed; keeping the trained certificate")
-        elif not m.check_constraints():
-            raise RuntimeError("post-training MaxS certificate fails the LMI check")
-        else:
-            logger.info("post-training MaxS: s %.4g -> %.4g", s_trained, sol.s)
-        return {"fit/s_trained": s_trained}
