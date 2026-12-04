@@ -59,9 +59,9 @@ def initialize(model, cfg: Config, data: Dict[str, Split], normalizer: Normalize
 
 def arm(cfg: Config) -> str:
     """One label per compared model: regional-ip, regional-direct, global-ip, global-direct,
-    none, lstm."""
-    if cfg.model.type == "lstm":
-        return "lstm"
+    none, lstm, ssm."""
+    if cfg.model.type in ("lstm", "ssm"):
+        return cfg.model.type
     if cfg.model.certificate == "none":
         return "none"
     method = "ip" if cfg.train.method == "interior_point" else "direct"
@@ -76,6 +76,8 @@ def run_params(cfg: Config) -> Dict[str, Any]:
     m = d["model"]
     if cfg.model.type == "lstm":
         model = {"type": m["type"], "hidden_size": m["hidden_size"], "num_layers": m["num_layers"]}
+    elif cfg.model.type == "ssm":
+        model = {"type": m["type"], "ssm": m["ssm"]}
     else:
         keys = ["type", "certificate", "nx", "nz"]
         if cfg.model.certificate != "none":

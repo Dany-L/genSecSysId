@@ -14,6 +14,7 @@ regional, interior point   ``regional``    ``interior_point``: barrier + repair 
 global (baseline)          ``global``      ``direct`` or ``interior_point``
 unconstrained              ``none``        free matrices, plain Adam
 LSTM                       --              ``model.type: lstm``
+S4D (deep diagonal SSM)    --              ``model.type: ssm`` (``model.ssm``)
 =========================  ==============  =========================================
 """
 
@@ -30,7 +31,7 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-MODEL_TYPES = ("drn", "lstm")
+MODEL_TYPES = ("drn", "lstm", "ssm")
 CERTIFICATES = ("regional", "global", "none")
 TRAIN_METHODS = ("direct", "interior_point")
 INIT_METHODS = ("esn", "identity", "random")
@@ -63,8 +64,22 @@ class ScalarParam:
 
 
 @dataclass
+class SsmConfig:
+    """S4D baseline (``model.type: ssm``, :class:`sysid.models.S4D`)."""
+
+    width: int = 64  # H, channels of the residual stream
+    state_size: int = 64  # N per channel (even: N/2 complex modes)
+    num_layers: int = 4
+    dt_min: float = 1e-3  # log-uniform initial step size of each channel
+    dt_max: float = 1e-1
+    a_real: str = "exp"  # exp: Re(A) < 0 (stable) | free
+    norm: str = "none"  # none | prenorm | postnorm (LayerNorm)
+    dropout: float = 0.0
+
+
+@dataclass
 class ModelConfig:
-    type: str = "drn"  # drn | lstm
+    type: str = "drn"  # drn | lstm | ssm
     certificate: str = "regional"  # regional | global | none (drn only)
     nx: int = 2
     nz: int = 20
@@ -73,6 +88,7 @@ class ModelConfig:
     eps: float = 1e-6  # Cayley margin (direct parametrization)
     hidden_size: int = 32  # lstm
     num_layers: int = 1  # lstm
+    ssm: SsmConfig = field(default_factory=SsmConfig)  # ssm
 
 
 @dataclass
@@ -214,6 +230,16 @@ class Config:
                 or t.progress_snapshots < 0):
             raise ValueError("evaluation.plot_horizon must be >= 1 and "
                              "train.progress_trajectories, train.progress_snapshots >= 0")
+        if m.type == "ssm":
+            if self.init.method != "random":
+                raise ValueError("model.type 'ssm' uses init.method 'random' (S4D-Lin)")
+            _choice("model.ssm.a_real", m.ssm.a_real, ("exp", "free"))
+            _choice("model.ssm.norm", m.ssm.norm, ("none", "prenorm", "postnorm"))
+            if m.ssm.state_size < 2 or m.ssm.state_size % 2:
+                raise ValueError("model.ssm.state_size must be even and >= 2, "
+                                 f"got {m.ssm.state_size}")
+            if not 0.0 < m.ssm.dt_min <= m.ssm.dt_max:
+                raise ValueError("need 0 < model.ssm.dt_min <= model.ssm.dt_max")
         if d.sequence_length is not None and d.washout >= d.sequence_length:
             raise ValueError(f"data.washout ({d.washout}) must be shorter than "
                              f"data.sequence_length ({d.sequence_length}): nothing left to fit")

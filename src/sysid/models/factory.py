@@ -12,6 +12,7 @@ from ..data import Normalizer
 from .drn import DirectDRN, FreeDRN
 from .lmi import LmiDRN
 from .lstm import LSTM
+from .ssm import S4D
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,11 @@ def build_model(cfg: Config, nu: int, ny: int, max_input: float) -> torch.nn.Mod
     m = cfg.model
     if m.type == "lstm":
         return LSTM(nu, ny, m.hidden_size, m.num_layers)
+    if m.type == "ssm":
+        q = m.ssm
+        return S4D(nu, ny, width=q.width, state_size=q.state_size, num_layers=q.num_layers,
+                   dt_min=q.dt_min, dt_max=q.dt_max, a_real=q.a_real, norm=q.norm,
+                   dropout=q.dropout)
     s0 = m.s.init
     if s0 == "max_input":
         s0 = max_input
