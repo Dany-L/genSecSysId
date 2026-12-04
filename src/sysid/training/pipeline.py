@@ -123,7 +123,7 @@ def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = Tru
             p.numel() for p in model.parameters() if p.requires_grad)})
         init_info = initialize(model, cfg, data, norm)  # on the CPU (SDPs, ridge readout)
         model.to(cfg.device)
-        init_eval = validate(model, data["validation"], dc.washout, cfg.device)
+        init_eval = validate(model, data["validation"], dc.washout, cfg.device, dc.outputs)
         tracker.metrics({f"val/{k}": v for k, v in init_eval.items()}, step=0)
         logger.info("initial validation: %s", init_eval)
 

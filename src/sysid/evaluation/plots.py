@@ -370,44 +370,148 @@ def _ensure_finite_axis_limits(axes, default: Tuple[float, float] = (-1.0, 1.0))
             ax.set_ylim(*default)
 
 
-def predictions_figure(u, y, y_hat, idx, washout: int = 0, y_bar: Optional[float] = None,
-                       y_rest: float = 0.0, title: str = ""):
-    """Measured (dashed) and predicted (solid) output, and the input, of the test
-    trajectories ``idx``; one row each, physical units.
+def _output_names(ny: int, output_names=None) -> list:
+    if output_names is not None and len(output_names) == ny:
+        return [str(n) for n in output_names]
+    return ["y"] if ny == 1 else [f"y{j + 1}" for j in range(ny)]
 
-    ``u``, ``y``, ``y_hat`` are lists of (T_i, ·) arrays. The output axis is limited to twice
-    the measured range (and ±ȳ of a regional certificate, drawn about ``y_rest``), so a
-    prediction that runs away leaves the axis instead of flattening the measurement.
+
+def predictions_figure(u, y, y_hat, idx, washout: int = 0, y_bar: Optional[float] = None,
+                       y_rest=0.0, title: str = "", output_names=None):
+    """Measured (dashed) and predicted (solid) outputs, and the input, of the test
+    trajectories ``idx``; one row each, one column per output (each on its own axis), the
+    input in the last column; physical units.
+
+    ``u``, ``y``, ``y_hat`` are lists of (T_i, ·) arrays. Each output axis is limited to twice
+    the measured range of that output (and ±ȳ of a regional certificate, drawn about
+    ``y_rest``, a scalar or one value per output), so a prediction that runs away leaves the
+    axis instead of flattening the measurement.
     """
-    fig, axes = plt.subplots(len(idx), 2, figsize=(14, 2.6 * len(idx)), squeeze=False)
+    ny = y[idx[0]].shape[1] if len(idx) else 1
+    names = _output_names(ny, output_names)
+    rest = np.broadcast_to(np.asarray(y_rest, dtype=float).reshape(-1)[:ny], (ny,))
+    width = 14 if ny == 1 else 4.6 * (ny + 1)
+    fig, axes = plt.subplots(len(idx), ny + 1, figsize=(width, 2.6 * len(idx)), squeeze=False)
     for row, i in enumerate(idx):
-        ax_y, ax_u = axes[row]
+        ax_u = axes[row, ny]
         T = len(y[i])
         k = np.arange(T)
-        for ch in range(y[i].shape[1]):
-            first = row == 0 and ch == 0
-            ax_y.plot(k, y[i][:, ch], "k--", linewidth=1.2, label="measured" if first else None)
+        for ch in range(ny):
+            ax_y = axes[row, ch]
+            ax_y.plot(k, y[i][:, ch], "k--", linewidth=1.2, label="measured" if row == 0 else None)
             ax_y.plot(k, _mask_nonfinite(y_hat[i][:T, ch]), color=f"C{ch}", linewidth=1.2,
-                      label="predicted" if first else None)
-        if washout:
-            ax_y.axvline(washout, color="grey", linestyle=":", linewidth=1,
-                         label="washout" if row == 0 else None)
-        top = float(np.nanmax(np.abs(y[i] - y_rest))) if np.isfinite(y[i]).any() else 1.0
-        if y_bar is not None:
-            for sign in (1, -1):
-                ax_y.axhline(y_rest + sign * y_bar, color="k", linewidth=0.8,
-                             label=r"$\pm\bar{y}$" if row == 0 and sign == 1 else None)
-            top = max(top, y_bar)
-        ax_y.set_ylim(y_rest - 2 * top, y_rest + 2 * top)
-        ax_y.set_ylabel(f"y  (test #{i})")
+                      label="predicted" if row == 0 else None)
+            if washout:
+                ax_y.axvline(washout, color="grey", linestyle=":", linewidth=1,
+                             label="washout" if row == 0 else None)
+            yc = y[i][:, ch]
+            top = float(np.nanmax(np.abs(yc - rest[ch]))) if np.isfinite(yc).any() else 1.0
+            if y_bar is not None:
+                for sign in (1, -1):
+                    ax_y.axhline(rest[ch] + sign * y_bar, color="k", linewidth=0.8,
+                                 label=r"$\pm\bar{y}$" if row == 0 and sign == 1 else None)
+                top = max(top, y_bar)
+            ax_y.set_ylim(rest[ch] - 2 * top, rest[ch] + 2 * top)
+            ax_y.set_ylabel(f"{names[ch]}  (test #{i})")
+            if row == 0 and ny > 1:
+                ax_y.set_title(names[ch])
         for ch in range(u[i].shape[1]):
             ax_u.plot(k, u[i][:T, ch], color=f"C{ch}", linewidth=1.0)
         ax_u.set_ylabel("u")
-        for ax in (ax_y, ax_u):
+        for ax in axes[row]:
             ax.grid(alpha=0.3)
     axes[0, 0].legend(loc="upper right", fontsize=8)
-    axes[-1, 0].set_xlabel("k")
-    axes[-1, 1].set_xlabel("k")
+    for ax in axes[-1]:
+        ax.set_xlabel("k")
+    fig.suptitle(title)
+    _ensure_finite_axis_limits(axes.ravel())
+    fig.tight_layout()
+    return fig
+
+
+def zoom_windows(T: int, horizon: int) -> list:
+    """Short windows ``(start, stop)`` of a trajectory of length ``T``: its start (the
+    transient from the zero initial state), its middle and its end; fewer if ``T`` is short."""
+    h = int(max(1, min(horizon, T)))
+    if T <= h:
+        return [(0, T)]
+    if T < 3 * h:
+        return [(0, h), (T - h, T)]
+    mid = (T - h) // 2
+    return [(0, h), (mid, mid + h), (T - h, T)]
+
+
+def _cut(pred, a: int, b: int):
+    """``pred[a:b]`` of a full-length prediction, or the stored window of a dict of windows."""
+    return pred[(a, b)] if isinstance(pred, dict) else pred[a:b]
+
+
+def windows_figure(y, predictions, idx, horizon: int = 400, washout: int = 0,
+                   output_names=None, title: str = "", units: str = ""):
+    """Short horizons: measured and predicted output on windows at the start, middle and end
+    (columns, :func:`zoom_windows`) of the trajectories ``idx``; one row per trajectory and
+    output, each output on its own axis.
+
+    ``predictions`` is a list of ``(label, y_hat)`` with ``y_hat[i]`` the (T_i, ny) prediction of
+    trajectory ``i`` (or a dict ``{(start, stop): window}``). One entry: the prediction and its
+    error (grey), the window RMSE in the title. Several (e.g. the same model during training):
+    all predictions, light to dark in list order, the last in red; the title gives the RMSE of
+    the first and the last.
+    """
+    ny = y[idx[0]].shape[1] if len(idx) else 1
+    names = _output_names(ny, output_names)
+    rows = [(i, ch) for i in idx for ch in range(ny)]
+    ncols = max((len(zoom_windows(len(y[i]), horizon)) for i in idx), default=1)
+    nrows = max(len(rows), 1)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.8 * ncols, 2.1 * nrows), squeeze=False)
+    several = len(predictions) > 1
+    colors = plt.cm.viridis(np.linspace(0.85, 0.15, len(predictions))) if several else None
+    for r, (i, ch) in enumerate(rows):
+        wins = zoom_windows(len(y[i]), horizon)
+        for c in range(ncols):
+            ax = axes[r, c]
+            if c >= len(wins):
+                ax.axis("off")
+                continue
+            a, b = wins[c]
+            k = np.arange(a, b)
+            yt = np.asarray(y[i][a:b, ch], dtype=float)
+            ax.plot(k, yt, "k--", linewidth=1.1, label="measured")
+            errs, pred_range = [], []
+            for p, (label, y_hat) in enumerate(predictions):
+                yh = np.asarray(_cut(y_hat[i], a, b), dtype=float)[:, ch]
+                ok = np.isfinite(yh) & np.isfinite(yt)
+                fin = _mask_nonfinite(yh)
+                if np.isfinite(fin).any():
+                    pred_range += [float(np.nanmin(fin)), float(np.nanmax(fin))]
+                errs.append(float(np.sqrt(np.mean((yh[ok] - yt[ok]) ** 2))) if ok.any()
+                            else float("nan"))
+                if several:
+                    last = p == len(predictions) - 1
+                    ax.plot(k, _mask_nonfinite(yh), color="C3" if last else colors[p],
+                            linewidth=1.3 if last else 0.9, label=label)
+                else:
+                    ax.plot(k, _mask_nonfinite(yh), color=f"C{ch}", linewidth=1.1, label=label)
+                    ax.plot(k, _mask_nonfinite(yh - yt), color="0.55", linewidth=0.8,
+                            label="error")
+            if a < washout < b:
+                ax.axvline(washout, color="grey", linestyle=":", linewidth=1, label="washout")
+            if np.isfinite(yt).any():
+                # the measured range (a run-away prediction leaves the axis), unless the
+                # measurement is flat here (e.g. a record that ends at rest): then the prediction's
+                lo, hi = float(np.nanmin(yt)), float(np.nanmax(yt))
+                if pred_range and hi - lo < 1e-3 * max(abs(v) for v in pred_range):
+                    lo, hi = min(lo, *pred_range), max(hi, *pred_range)
+                margin = max(hi - lo, 1e-12) * 0.6
+                ax.set_ylim(lo - margin, hi + margin)
+            rmse = (f"rmse {errs[0]:.3g}" if not several
+                    else f"rmse {errs[0]:.3g} -> {errs[-1]:.3g}")
+            ax.set_title(f"k {a}-{b}   {rmse}", fontsize=8)
+            if c == 0:
+                ax.set_ylabel(f"{names[ch]} (#{i}){' ' + units if units else ''}", fontsize=8)
+            ax.tick_params(labelsize=7)
+            ax.grid(alpha=0.3)
+    axes[0, 0].legend(loc="upper right", fontsize=6)
     fig.suptitle(title)
     _ensure_finite_axis_limits(axes.ravel())
     fig.tight_layout()
