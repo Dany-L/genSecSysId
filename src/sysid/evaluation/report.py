@@ -3,7 +3,10 @@
 Logged metrics (``<cat>`` is ``id`` or ``ood``):
 
 * ``<cat>/{conv,div,overall}/{rmse,nrmse}`` -- accuracy in physical units (converging after
-  the washout, diverging from x0 = 0); NRMSE divides by the std of the training outputs;
+  the washout, diverging from x0 = 0), pooled over the outputs; NRMSE divides by the mean std
+  of the training outputs;
+* ``<cat>/{conv,div,overall}/{rmse,nrmse}_<output>`` -- the same per output (several outputs
+  only); this NRMSE divides by the training std of that output;
 * ``<cat>/{conv,div}/{n_traj,n_diverged,n_converged}`` and ``<cat>/stability_agreement``
   -- the divergence count of :mod:`sysid.evaluation.stability`;
 * regional certificate: ``<cat>/{conv,div}/n_inadmissible`` and
@@ -14,7 +17,9 @@ Logged metrics (``<cat>`` is ``id`` or ``ood``):
 Figures under ``evaluation/<cat>/`` (png, and tex when tikzplotlib works):
 
 * ``test_trajectories/``: ``predictions_{conv,div}`` (test trajectory 0 and four random
-  others, measured vs predicted output and the input), ``phase_plane_{conv,div}`` (every test
+  others, measured vs predicted outputs, one axis each, and the input), ``zoom_{conv,div}``
+  (short windows at the start, middle and end of the first of them, ``evaluation.plot_horizon``
+  steps, one axis per output), ``phase_plane_{conv,div}`` (every test
   trajectory, then zero input), ``outputs_zero_input_tail``;
 * ``initial_states/phase_plane`` (``id``): random initial states, zero input;
 * ``violation/sweeps`` (``id``): diverged fraction over the violation factor.
@@ -27,15 +32,15 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Sequence
 
 import numpy as np
 import torch
 
 from ..data import Normalizer, Split, load_split, pad, save_json
 from .metrics import compute_metrics
-from .plots import (predictions_figure, save_figure, state_trajectories_figure, sweep_figure,
-                    time_series_figure)
+from .plots import (_output_names, predictions_figure, save_figure, state_trajectories_figure,
+                    sweep_figure, time_series_figure, windows_figure)
 from .stability import (divergence_counts, sweep_metrics, sweep_table, violation_sweeps,
                         with_zero_tail)
 
@@ -67,10 +72,14 @@ def predict(model, traj, normalizer: Normalizer) -> np.ndarray:
     return normalizer.y_inverse(y_hat)
 
 
-def accuracy(model, raw: Split, normalizer: Normalizer, washout: int) -> Dict[str, float]:
-    """Pooled errors in physical units; NRMSE divides by the training output std."""
-    scale = float(np.mean(normalizer.y_train_std if normalizer.y_train_std is not None
-                          else normalizer.y_std))
+def accuracy(model, raw: Split, normalizer: Normalizer, washout: int,
+             output_names: Optional[Sequence[str]] = None) -> Dict[str, float]:
+    """Errors in physical units, pooled over the outputs (NRMSE: divided by the mean training
+    output std) and, with several outputs, per output (``rmse_<name>``, ``nrmse_<name>``: divided
+    by the training std of that output). ``output_names`` default to y1, y2, ..."""
+    std = np.asarray(normalizer.y_train_std if normalizer.y_train_std is not None
+                     else normalizer.y_std, dtype=float).reshape(-1)
+    scale = float(np.mean(std))
     out = {}
     _, y = pad(raw.conv)
     y_hat = predict(model, raw.conv, normalizer)
@@ -82,9 +91,14 @@ def accuracy(model, raw: Split, normalizer: Normalizer, washout: int) -> Dict[st
                         yd.numpy().reshape(-1, ny))
         pairs["overall"] = tuple(np.concatenate([pairs["conv"][i], pairs["div"][i]])
                                  for i in range(2))
+    names, std = _output_names(ny, output_names), np.broadcast_to(std, (ny,))
     for kind, (yh, yt) in pairs.items():
         m = compute_metrics(yh, yt, output_scale=scale)
         out.update({f"{kind}/{k}": m[k] for k in METRICS})
+        if ny > 1:
+            for j, name in enumerate(names):
+                mj = compute_metrics(yh[:, j], yt[:, j], output_scale=float(std[j]))
+                out.update({f"{kind}/{k}_{name}": mj[k] for k in METRICS})
     return out
 
 
@@ -117,22 +131,30 @@ def plotted_indices(n_traj: int, rng: np.random.Generator, k: int = 5) -> list:
 def test_trajectory_figures(model, normalizer: Normalizer, raw: Split, test: Split, cfg,
                             y_bar: Optional[float], folder: Path, at_rest: bool) -> None:
     """``predictions_{conv,div}``: test trajectory 0 and four random others, measured vs
-    predicted output and the input. ``phase_plane_{conv,div}``: every test trajectory, driven
+    predicted outputs (one axis each) and the input. ``zoom_{conv,div}``: the first two of them
+    on short windows (``evaluation.plot_horizon`` steps at the start, middle and end), one axis
+    per output. ``phase_plane_{conv,div}``: every test trajectory, driven
     by its input and then held at zero input for ``evaluation.padding`` steps (as in the
     divergence count). ``outputs_zero_input_tail``: the outputs of five of each over that
     tail, with ±ȳ."""
     ec, washout = cfg.evaluation, cfg.data.washout
     rng = np.random.default_rng(cfg.seed)
-    y_rest = float(np.asarray(normalizer.y_mean).reshape(-1)[0])
+    y_rest = np.asarray(normalizer.y_mean, dtype=float).reshape(-1)
+    names = list(cfg.data.outputs)
     for kind, traj in (("conv", raw.conv), ("div", raw.div)):
         if not len(traj):
             continue
         idx = plotted_indices(len(traj), rng)
         y_hat = predict(model, traj, normalizer)
-        fig = predictions_figure(traj.u, traj.y, list(y_hat), idx,
-                                 washout=washout if kind == "conv" else 0, y_bar=y_bar,
-                                 y_rest=y_rest, title=f"{kind} test trajectories")
+        wash = washout if kind == "conv" else 0
+        fig = predictions_figure(traj.u, traj.y, list(y_hat), idx, washout=wash, y_bar=y_bar,
+                                 y_rest=y_rest, title=f"{kind} test trajectories",
+                                 output_names=names)
         save_figure(fig, folder / f"predictions_{kind}")
+        fig = windows_figure(traj.y, [("predicted", list(y_hat))], idx[:2],
+                             horizon=ec.plot_horizon, washout=wash, output_names=names,
+                             title=f"{kind} test trajectories, {ec.plot_horizon}-step windows")
+        save_figure(fig, folder / f"zoom_{kind}", tex=False)
     if not at_rest:
         return
     for kind, traj in (("conv", test.conv), ("div", test.div)):
@@ -179,7 +201,8 @@ def evaluate_model(model, normalizer: Normalizer, cfg, data_path, out_dir, track
     raw = load_split(data_path, "test", dc.inputs, dc.outputs, diverging=None)
     test = Split(normalizer.apply(raw.conv), normalizer.apply(raw.div))
 
-    metrics = {f"{cat}/{k}": v for k, v in accuracy(model, raw, normalizer, dc.washout).items()}
+    metrics = {f"{cat}/{k}": v
+               for k, v in accuracy(model, raw, normalizer, dc.washout, dc.outputs).items()}
     # zero input / zero state are rest only if the normalization keeps the origin
     at_rest = normalizer.method != "standard"
     if not at_rest:

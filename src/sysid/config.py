@@ -144,6 +144,12 @@ class TrainConfig:
     # conv = converging MSE only; total = conv + diverging_weight·div loss + size penalties.
     monitor: str = "total"
     interior_point: InteriorPointConfig = field(default_factory=InteriorPointConfig)
+    # MLflow figures progress/ (sysid.training.progress): validation predictions of the first
+    # progress_trajectories trajectories after the initialization, at about progress_snapshots
+    # evenly spaced epochs and for the best model.
+    progress_figures: bool = True
+    progress_trajectories: int = 2
+    progress_snapshots: int = 10
 
 
 @dataclass
@@ -156,6 +162,7 @@ class EvalConfig:
     factors: List[float] = field(
         default_factory=lambda: [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0])
     n_verification: int = 20  # trajectories per factor in the violation sweeps
+    plot_horizon: int = 400  # steps per window of the zoomed figures (and the training progress)
 
 
 @dataclass
@@ -203,6 +210,10 @@ class Config:
                              f"{self.init.identity.direct_s_fraction}")
         if m.type == "lstm" and self.init.method != "random":
             raise ValueError("model.type 'lstm' uses init.method 'random' (PyTorch's default)")
+        if (self.evaluation.plot_horizon < 1 or t.progress_trajectories < 0
+                or t.progress_snapshots < 0):
+            raise ValueError("evaluation.plot_horizon must be >= 1 and "
+                             "train.progress_trajectories, train.progress_snapshots >= 0")
         if d.sequence_length is not None and d.washout >= d.sequence_length:
             raise ValueError(f"data.washout ({d.washout}) must be shorter than "
                              f"data.sequence_length ({d.sequence_length}): nothing left to fit")

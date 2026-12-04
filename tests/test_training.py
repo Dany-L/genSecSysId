@@ -72,6 +72,7 @@ def test_run_end_to_end(tmp_path, arm):
     figs = {p.relative_to(next((tmp_path / "out").iterdir()) / "evaluation" / "id").as_posix()
             for p in (tmp_path / "out").rglob("evaluation/id/**/*.png")}
     expected = {"test_trajectories/predictions_conv.png", "test_trajectories/predictions_div.png",
+                "test_trajectories/zoom_conv.png", "test_trajectories/zoom_div.png",
                 "test_trajectories/outputs_zero_input_tail.png", "violation/sweeps.png"}
     if cls is not LSTM:
         expected |= {"test_trajectories/phase_plane_conv.png",

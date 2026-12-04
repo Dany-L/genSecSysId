@@ -9,7 +9,8 @@ separate steps after the converging pass). The loss gets
   method (:class:`~sysid.training.interior_point.InteriorPoint`) for :class:`LmiDRN`.
 
 After every epoch the validation set decides the learning-rate schedule and the best
-checkpoint (``train.monitor``), which is restored at the end.
+checkpoint (``train.monitor``), which is restored at the end. With MLflow on,
+:mod:`sysid.training.progress` logs figures of the validation predictions during training.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import os
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Dict, Iterable, Optional, Sequence
 
 import torch
 
@@ -30,6 +31,7 @@ from ..data import DIVERGING_LOSSES, Split, masked_mse, pad, relative_mse, windo
 from ..models import DirectDRN, LmiDRN
 from .interior_point import InteriorPoint
 from .measures import input_size, output_size, penalty
+from .progress import Progress
 
 logger = logging.getLogger(__name__)
 Tensor = torch.Tensor
@@ -53,12 +55,22 @@ def size_penalty(model, cfg: Config) -> Tensor:
 
 
 @torch.no_grad()
-def validate(model, split: Split, washout: int, device: str = "cpu") -> Dict[str, float]:
+def validate(model, split: Split, washout: int, device: str = "cpu",
+             output_names: Optional[Sequence[str]] = None,
+             predictions: Optional[list] = None) -> Dict[str, float]:
     """Normalized-unit errors on full trajectories: converging (after the washout) and
-    diverging (from x0 = 0, no washout)."""
+    diverging (from x0 = 0, no washout). With several ``output_names``, also ``loss_<name>``
+    per output (converging). A ``predictions`` list receives the converging predictions."""
     model.eval()
     u, y = pad(split.conv, device=device)
-    out = {"loss": float(masked_mse(model(u)[:, washout:], y[:, washout:]))}
+    y_full = model(u)
+    if predictions is not None:
+        predictions.append(y_full)
+    y_hat, y = y_full[:, washout:], y[:, washout:]
+    out = {"loss": float(masked_mse(y_hat, y))}
+    if output_names is not None and len(output_names) > 1:
+        out.update({f"loss_{n}": float(masked_mse(y_hat[..., j], y[..., j]))
+                    for j, n in enumerate(output_names)})
     if len(split.div):
         ud, yd = pad(split.div, device=device)
         yd_hat = model(ud)
@@ -108,6 +120,16 @@ class Tracker:
         if self.enabled:
             self.mlflow.log_artifacts(str(folder), path)
 
+    def figure(self, fig, artifact_file: str):
+        """Log a matplotlib figure as ``artifact_file`` (png) and close it."""
+        import matplotlib.pyplot as plt
+
+        try:
+            if self.enabled:
+                self.mlflow.log_figure(fig, artifact_file)
+        finally:
+            plt.close(fig)
+
     def end(self, status: str = "FINISHED"):
         if self.enabled:
             self.mlflow.end_run(status=status)
@@ -149,6 +171,13 @@ def fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker]
     history, epoch_times, total_skipped = [], [], 0
     sizes_penalized = isinstance(model, DirectDRN) and bool(
         cfg.regularization.input.weight or cfg.regularization.output.weight)
+    names = list(dc.outputs)
+    progress = None
+    if tc.progress_figures and getattr(tracker, "enabled", False):
+        progress = Progress(val.conv, tc.progress_trajectories, cfg.evaluation.plot_horizon,
+                            washout, names, device, tc.progress_snapshots)
+    if progress:  # False without validation trajectories
+        progress.snapshot(model, "initialization", tracker, "progress/epoch_00000")
 
     def extra_penalty() -> Tensor:
         return ip.penalty() if ip is not None else size_penalty(model, cfg)
@@ -212,7 +241,10 @@ def fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker]
             rec["ip/barrier"] = sums["penalty"] / max(counts["conv"], 1)
             rec.update(ip.end_epoch())
 
-        v = validate(model, val, washout, device)
+        val_pred = [] if progress else None
+        v = validate(model, val, washout, device, names, val_pred)
+        if progress:
+            progress.offer(epoch, val_pred[0])
         with torch.no_grad():
             reg_now = float(size_penalty(model, cfg))
         total_obj = v["loss"] + (dc.diverging_weight * v.get(div_key, 0.0) if use_div else 0.0)
@@ -260,6 +292,8 @@ def fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker]
             break
 
     model.load_state_dict(best_state)
+    if progress:
+        progress.finish(model, best_epoch, tracker)
     fit_metrics = {"fit/best_epoch": best_epoch, "fit/epochs": len(history),
                    "fit/train_time": float(sum(epoch_times)),
                    "fit/epoch_time": float(sum(epoch_times) / max(len(epoch_times), 1)),
