@@ -22,6 +22,7 @@ setup(
         "cvxpy>=1.3",  # interior-point SDPs; they are solved with MOSEK (licensed)
     ],
     extras_require={
+        "fast": ["numba>=0.59"],  # train.fast_rollout (compiled DRN rollout for training)
         "dev": [
             "pytest>=7.0.0",
             "pytest-cov>=4.0.0",

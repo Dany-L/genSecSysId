@@ -17,8 +17,9 @@ The certificate is described the same way for all of them (:class:`Certificate`)
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple, Union
+from typing import Dict, Iterator, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -164,9 +165,16 @@ class Certificate:
 
 
 class DRN(nn.Module):
-    """Base class: subclasses define :meth:`matrices` and :meth:`certificate`."""
+    """Base class: subclasses define :meth:`matrices` and :meth:`certificate`.
+
+    ``fast_rollout`` (off by default, not saved with the model) makes :meth:`simulate` use the
+    compiled rollout of :mod:`sysid.models.fast_rollout` (same map and gradient up to rounding).
+    Training switches it on with :func:`rollout_mode` (``train.fast_rollout``); evaluation and
+    every saved or reloaded model use the reference :func:`simulate`.
+    """
 
     certificate_kind = "none"
+    fast_rollout = False
 
     def __init__(self, nu: int, ny: int, nx: int, nz: int):
         super().__init__()
@@ -186,10 +194,34 @@ class DRN(nn.Module):
         """(y, x) for inputs u (batch, N, nu); see :func:`simulate`."""
         m = self.matrices()
         u = u.to(m["A"].dtype)
+        if self.fast_rollout:
+            from .fast_rollout import fast_simulate
+            return fast_simulate(m["A"], m["B"], m["B2"], m["C"], m["C2"], m["D21"], u, x0)
         return simulate(m["A"], m["B"], m["B2"], m["C"], m["C2"], m["D21"], u, x0)
 
     def forward(self, u: Tensor) -> Tensor:
         return self.simulate(u)[0]
+
+
+@contextmanager
+def rollout_mode(model: nn.Module, fast: bool) -> Iterator[None]:
+    """Within the block, a DRN ``model`` rolls out with the fast (compiled) rollout if ``fast``;
+    the previous setting is restored afterwards. With ``fast`` False nothing changes.
+
+    Raises if ``fast`` is asked for a model that is not a DRN, or if numba is missing.
+    """
+    if not fast:
+        yield
+        return
+    if not isinstance(model, DRN):
+        raise ValueError(f"train.fast_rollout is for DRN models, not {type(model).__name__}")
+    from . import fast_rollout  # noqa: F401 - fails here, before training, without numba
+    previous = model.fast_rollout
+    model.fast_rollout = True
+    try:
+        yield
+    finally:
+        model.fast_rollout = previous
 
 
 def _logit(p: float) -> float:

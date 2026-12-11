@@ -166,6 +166,12 @@ class TrainConfig:
     progress_figures: bool = True
     progress_trajectories: int = 2
     progress_snapshots: int = 10
+    # DRN models on the CPU only (needs numba): the initialization, the training steps and the
+    # per-epoch validation use the compiled rollout of sysid.models.fast_rollout, a forward
+    # loop and a hand-written backward pass (same outputs and gradients as the reference up to
+    # rounding; 10-40x faster for small DRNs). The evaluation after training always uses the
+    # reference rollout. Off keeps the reference everywhere.
+    fast_rollout: bool = False
 
 
 @dataclass
@@ -222,6 +228,10 @@ class Config:
             if self.init.method != "identity":
                 raise ValueError("train.method 'interior_point' starts from init.method "
                                  "'identity' (the barrier needs a feasible start)")
+        if t.fast_rollout and m.type != "drn":
+            raise ValueError(f"train.fast_rollout is for model.type 'drn', not {m.type!r}")
+        # (the CPU requirement is checked when training starts: a saved config is validated
+        # again on reload, e.g. for an evaluation on another device)
         if not 0.0 < self.init.identity.direct_s_fraction <= 1.0:
             raise ValueError("init.identity.direct_s_fraction must lie in (0, 1], got "
                              f"{self.init.identity.direct_s_fraction}")

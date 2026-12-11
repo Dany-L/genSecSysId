@@ -29,6 +29,7 @@ import torch
 from ..config import Config
 from ..data import DIVERGING_LOSSES, Split, masked_mse, pad, relative_mse, windows
 from ..models import DirectDRN, LmiDRN
+from ..models.drn import rollout_mode
 from .interior_point import InteriorPoint
 from .measures import input_size, output_size, penalty
 from .progress import Progress
@@ -148,9 +149,31 @@ def flatten(d: Dict[str, Any], prefix: str = "") -> Dict[str, Any]:
 # --------------------------------------------------------------------------- training
 
 
+def check_fast_rollout(cfg: Config) -> bool:
+    """Whether ``train.fast_rollout`` is on; raises if it cannot run (not on the CPU)."""
+    if not cfg.train.fast_rollout:
+        return False
+    if not str(cfg.device).startswith("cpu"):
+        raise ValueError(f"train.fast_rollout runs on the CPU, not on device {cfg.device!r}")
+    return True
+
+
 def fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker] = None
         ) -> Dict[str, Any]:
-    """Train ``model`` in place and restore the best validation checkpoint."""
+    """Train ``model`` in place and restore the best validation checkpoint.
+
+    With ``train.fast_rollout`` the training steps and the per-epoch validation use the compiled
+    rollout (:func:`~sysid.models.drn.rollout_mode`); the model is back on the reference
+    rollout when this returns."""
+    fast = check_fast_rollout(cfg)
+    if fast:
+        logger.info("train.fast_rollout: compiled rollout for training and validation")
+    with rollout_mode(model, fast):
+        return _fit(model, cfg, train, val, tracker)
+
+
+def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker] = None
+         ) -> Dict[str, Any]:
     dc, tc = cfg.data, cfg.train
     device, washout = cfg.device, dc.washout
     U, Y = pad(windows(train.conv, dc.sequence_length, dc.stride), device=device)
