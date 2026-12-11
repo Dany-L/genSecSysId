@@ -55,6 +55,10 @@ class DataConfig:
     # joint: a random diverging minibatch is added to the loss of every converging step.
     # separate: after the converging pass, one optimizer step per diverging minibatch.
     diverging_steps: str = "joint"
+    # False: <path>/test[_div] is never opened and no test evaluation runs; the run reports
+    # validation only (e.g. a hyperparameter search that holds the test set out until one
+    # final evaluation).
+    load_test: bool = True
 
 
 @dataclass
@@ -160,6 +164,23 @@ class TrainConfig:
     # conv = converging MSE only; total = conv + diverging_weight·div loss + size penalties.
     monitor: str = "total"
     interior_point: InteriorPointConfig = field(default_factory=InteriorPointConfig)
+    # Graceful stops, checked after every epoch; the best checkpoint is still restored and
+    # saved. max_time_sec: wall-clock budget of the training loop (a safety limit next to
+    # epochs). stop_file: stop once this file exists (an external pruner can write it).
+    max_time_sec: Optional[float] = None
+    stop_file: Optional[str] = None
+    # Direct method only, off by default: a linear-algebra failure in a training step or in the
+    # validation (e.g. the Cholesky factor of I - UUᵀ in Γ), or non-finite parameters after a
+    # step, restores the last parameters whose forward pass succeeded (and Adam's state) and
+    # halves the learning rate instead of aborting the run. Gives up after 30 failures in a
+    # row. Logs fit/recoveries.
+    recover_linalg: bool = False
+    # Post-training MaxS (training.postprocess.maximize_certificate) for regional certificates.
+    # Off keeps the trained certificate as it is (no fit/s_trained, fit/s_gain). For models
+    # whose MaxS SDP is too large: at nx 64 / nz 256 the unit-ball MaxS has ~16.6k scalar
+    # variables and 257 matrix cones; cvxpy compiles it for ~6 min and MOSEK then ends the
+    # process (rc 1, no traceback) before the model is saved.
+    post_maxs: bool = True
     # MLflow figures progress/ (sysid.training.progress): validation predictions of the first
     # progress_trajectories trajectories after the initialization, at about progress_snapshots
     # evenly spaced epochs and for the best model.
@@ -228,6 +249,11 @@ class Config:
             if self.init.method != "identity":
                 raise ValueError("train.method 'interior_point' starts from init.method "
                                  "'identity' (the barrier needs a feasible start)")
+        if t.recover_linalg and t.method != "direct":
+            raise ValueError("train.recover_linalg is for train.method 'direct' (the interior-"
+                             "point method has its own repair and rollback)")
+        if t.max_time_sec is not None and t.max_time_sec < 0:
+            raise ValueError(f"train.max_time_sec must be >= 0, got {t.max_time_sec}")
         if t.fast_rollout and m.type != "drn":
             raise ValueError(f"train.fast_rollout is for model.type 'drn', not {m.type!r}")
         # (the CPU requirement is checked when training starts: a saved config is validated

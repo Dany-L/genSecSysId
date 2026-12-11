@@ -100,12 +100,14 @@ def run_params(cfg: Config) -> Dict[str, Any]:
 
 def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = True
         ) -> Dict[str, Any]:
-    """Train one model per ``cfg``; with ``evaluate`` also run the test evaluation."""
+    """Train one model per ``cfg``; with ``evaluate`` also run the test evaluation (not with
+    ``data.load_test`` false: then test/ is never opened)."""
     from ..evaluation import evaluate_all
 
     seed_everything(cfg.seed)
     dc = cfg.data
-    raw = load_dataset(dc.path, dc.inputs, dc.outputs, dc.diverging)
+    splits = ("train", "validation", "test") if dc.load_test else ("train", "validation")
+    raw = load_dataset(dc.path, dc.inputs, dc.outputs, dc.diverging, splits)
     norm = Normalizer(dc.normalization).fit(raw["train"].conv)
     data = {k: Split(norm.apply(v.conv), norm.apply(v.div)) for k, v in raw.items()}
     nu, ny = len(dc.inputs), len(dc.outputs)
@@ -135,7 +137,11 @@ def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = Tru
 
             result = fit(model, cfg, data["train"], data["validation"], tracker)
         final = dict(result["fit"])
-        final.update(maximize_certificate(model))  # post-processing (regional certificates)
+        if cfg.train.post_maxs:
+            final.update(maximize_certificate(model))  # post-processing (regional certificates)
+        else:
+            logger.info("train.post_maxs is false: no post-training MaxS, the trained "
+                        "certificate is kept")
         tracker.metrics(final)
 
         model.cpu()
@@ -146,6 +152,9 @@ def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = Tru
         tracker.artifacts(out_dir)
 
         evaluate = evaluate and cfg.evaluation.enabled
+        if evaluate and not dc.load_test:
+            logger.info("data.load_test is false: no test evaluation")
+            evaluate = False
         metrics = evaluate_all(model, norm, cfg, out_dir, tracker) if evaluate else {}
         status = "FINISHED"
     finally:

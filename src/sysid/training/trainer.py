@@ -11,6 +11,10 @@ separate steps after the converging pass). The loss gets
 After every epoch the validation set decides the learning-rate schedule and the best
 checkpoint (``train.monitor``), which is restored at the end. With MLflow on,
 :mod:`sysid.training.progress` logs figures of the validation predictions during training.
+
+Optional, all off by default: ``train.max_time_sec`` and ``train.stop_file`` end training
+early (after an epoch, keeping the best checkpoint); ``train.recover_linalg`` rolls a failed
+step back instead of aborting the run (direct method).
 """
 
 from __future__ import annotations
@@ -36,6 +40,21 @@ from .progress import Progress
 
 logger = logging.getLogger(__name__)
 Tensor = torch.Tensor
+
+# train.recover_linalg: give up after this many failures in a row (a persistent bug, not an
+# ill-conditioned step, would otherwise loop forever).
+RECOVER_MAX_CONSECUTIVE = 30
+_LINALG_WORDS = ("cholesky", "singular", "positive-definite", "positive definite",
+                 "invertible", "linalg")
+
+
+def recoverable(exc: BaseException) -> bool:
+    """A numerical failure that train.recover_linalg rolls back (not a programming error)."""
+    if isinstance(exc, (getattr(torch.linalg, "LinAlgError", FloatingPointError),
+                        FloatingPointError)):
+        return True
+    return isinstance(exc, (RuntimeError, ValueError)) and any(
+        w in str(exc).lower() for w in _LINALG_WORDS)
 
 
 # --------------------------------------------------------------------------- objective
@@ -192,6 +211,8 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
     g = torch.Generator().manual_seed(cfg.seed)
     best_obj, best_state, best_epoch, bad = math.inf, copy.deepcopy(model.state_dict()), 0, 0
     history, epoch_times, total_skipped = [], [], 0
+    t_fit = time.time()
+    stopped_on_time_budget = stopped_on_request = False
     sizes_penalized = isinstance(model, DirectDRN) and bool(
         cfg.regularization.input.weight or cfg.regularization.output.weight)
     names = list(dc.outputs)
@@ -219,6 +240,71 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
         for start in range(0, len(perm), dc.diverging_batch_size):
             yield perm[start : start + dc.diverging_batch_size]
 
+    # ---- train.recover_linalg: roll back a failed step instead of aborting the run
+    recover = bool(tc.recover_linalg) and ip is None
+    recoveries = consecutive = 0
+
+    def snapshot():
+        return copy.deepcopy(model.state_dict()), copy.deepcopy(opt.state_dict())
+
+    good = snapshot() if recover else None
+
+    def restore(exc: BaseException, where: str) -> None:
+        """Back to the last parameters whose forward pass succeeded, at half the lr."""
+        nonlocal good, recoveries, consecutive
+        recoveries += 1
+        consecutive += 1
+        if consecutive > RECOVER_MAX_CONSECUTIVE:
+            raise RuntimeError(f"train.recover_linalg: {consecutive} failures in a row, last "
+                               f"in {where}") from exc
+        current = [group["lr"] for group in opt.param_groups]
+        model.load_state_dict(good[0])
+        opt.load_state_dict(copy.deepcopy(good[1]))
+        for group, lr in zip(opt.param_groups, current):
+            group["lr"] = 0.5 * min(lr, group["lr"])
+        opt.zero_grad(set_to_none=True)
+        good = snapshot()
+        logger.warning("%s failed (%s: %s): restored the last good parameters, lr %.2e",
+                       where, type(exc).__name__, str(exc).splitlines()[0][:200] if str(exc)
+                       else "", opt.param_groups[0]["lr"])
+
+    def step(objective):
+        """objective() runs the forward pass and returns (..., total); then one optimizer
+        step. Returns (parts, stepped), or None when recover_linalg rolled the step back."""
+        nonlocal good, consecutive
+        if not recover:
+            parts = objective()
+            return parts, optimize(parts[-1])
+        try:
+            parts = objective()
+            good = snapshot()  # the forward pass succeeded at these (not yet stepped) parameters
+            stepped = optimize(parts[-1])
+            if stepped and not all(bool(torch.isfinite(p).all()) for p in params):
+                raise FloatingPointError("non-finite parameters after the optimizer step")
+        except Exception as exc:  # noqa: BLE001 - filtered by recoverable()
+            if not recoverable(exc):
+                raise
+            restore(exc, "training step")
+            return None
+        consecutive = 0
+        return parts, stepped
+
+    def conv_objective(idx: Tensor):
+        loss = masked_mse(model(U[idx])[:, washout:], Y[idx, washout:])
+        total, loss_div = loss, None
+        if use_div and dc.diverging_steps == "joint":
+            didx = torch.randperm(len(train.div), generator=g)[: dc.diverging_batch_size]
+            ud, yd = pad(train.div, didx.tolist(), device=device)
+            loss_div = div_loss_fn(model(ud), yd)
+            total = total + dc.diverging_weight * loss_div
+        pen = extra_penalty()
+        return loss, loss_div, pen, total + pen
+
+    def div_objective(didx: Tensor):
+        ud, yd = pad(train.div, didx.tolist(), device=device)
+        loss_div = div_loss_fn(model(ud), yd)
+        return loss_div, dc.diverging_weight * loss_div + extra_penalty()
+
     for epoch in range(1, tc.epochs + 1):
         t0 = time.time()
         model.train()
@@ -228,15 +314,11 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
         perm = torch.randperm(len(U), generator=g)
         for start in range(0, len(U), dc.batch_size):
             idx = perm[start : start + dc.batch_size]
-            loss = masked_mse(model(U[idx])[:, washout:], Y[idx, washout:])
-            total, loss_div = loss, None
-            if use_div and dc.diverging_steps == "joint":
-                didx = torch.randperm(len(train.div), generator=g)[: dc.diverging_batch_size]
-                ud, yd = pad(train.div, didx.tolist(), device=device)
-                loss_div = div_loss_fn(model(ud), yd)
-                total = total + dc.diverging_weight * loss_div
-            pen = extra_penalty()
-            if optimize(total + pen):
+            res = step(lambda: conv_objective(idx))
+            if res is None:
+                continue
+            (loss, loss_div, pen, _), stepped = res
+            if stepped:
                 sums["loss"] += float(loss)
                 sums["penalty"] += float(pen)
                 sums["loss_div"] += float(loss_div) if loss_div is not None else 0.0
@@ -245,9 +327,11 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
                 skipped += 1
         if use_div and dc.diverging_steps == "separate":
             for didx in div_batches(torch.randperm(len(train.div), generator=g)):
-                ud, yd = pad(train.div, didx.tolist(), device=device)
-                loss_div = div_loss_fn(model(ud), yd)
-                if optimize(dc.diverging_weight * loss_div + extra_penalty()):
+                res = step(lambda: div_objective(didx))
+                if res is None:
+                    continue
+                (loss_div, _), stepped = res
+                if stepped:
                     sums["loss_div"] += float(loss_div)
                     counts["div"] += 1
                 else:
@@ -265,8 +349,18 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
             rec.update(ip.end_epoch())
 
         val_pred = [] if progress else None
-        v = validate(model, val, washout, device, names, val_pred)
-        if progress:
+        if recover:
+            try:
+                v = validate(model, val, washout, device, names, val_pred)
+            except Exception as exc:  # noqa: BLE001 - filtered by recoverable()
+                if not recoverable(exc):
+                    raise
+                restore(exc, f"validation of epoch {epoch}")
+                v, val_pred = {"loss": math.inf}, None
+            rec["fit/recoveries"] = float(recoveries)
+        else:
+            v = validate(model, val, washout, device, names, val_pred)
+        if progress and val_pred:
             progress.offer(epoch, val_pred[0])
         with torch.no_grad():
             reg_now = float(size_penalty(model, cfg))
@@ -313,6 +407,16 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
         if ip is not None and ip.converged:
             logger.info("barrier weight reached its minimum: stopping at epoch %d", epoch)
             break
+        if tc.max_time_sec is not None and time.time() - t_fit >= tc.max_time_sec:
+            stopped_on_time_budget = True
+            logger.info("time budget of %.0fs reached at epoch %d (best %d)", tc.max_time_sec,
+                        epoch, best_epoch)
+            break
+        if tc.stop_file and os.path.exists(tc.stop_file):
+            stopped_on_request = True
+            logger.info("stop file %s found at epoch %d (best %d)", tc.stop_file, epoch,
+                        best_epoch)
+            break
 
     model.load_state_dict(best_state)
     if progress:
@@ -320,8 +424,12 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
     fit_metrics = {"fit/best_epoch": best_epoch, "fit/epochs": len(history),
                    "fit/train_time": float(sum(epoch_times)),
                    "fit/epoch_time": float(sum(epoch_times) / max(len(epoch_times), 1)),
-                   "fit/skipped_steps": total_skipped}
+                   "fit/skipped_steps": total_skipped,
+                   "fit/stopped_on_time_budget": float(stopped_on_time_budget),
+                   "fit/stopped_on_request": float(stopped_on_request)}
     if ip is not None:
         fit_metrics["fit/rollbacks"] = ip.rollbacks
+    if recover:
+        fit_metrics["fit/recoveries"] = recoveries
     return {"best_epoch": best_epoch, "best_monitor": best_obj, "history": history,
             "fit": fit_metrics, "interior_point": ip}

@@ -76,10 +76,15 @@ def load_split(root, split: str, inputs: Sequence[str], outputs: Sequence[str],
 
 
 def load_dataset(
-    path: str, inputs: Sequence[str], outputs: Sequence[str], diverging: bool
+    path: str, inputs: Sequence[str], outputs: Sequence[str], diverging: bool,
+    splits: Sequence[str] = SPLITS,
 ) -> Dict[str, Split]:
-    """Load train/validation/test, each with its converging and (optionally) diverging part."""
-    return {s: load_split(path, s, inputs, outputs, diverging) for s in SPLITS}
+    """Load the splits (default train/validation/test), each with its converging and
+    (optionally) diverging part. Splits not listed are never opened."""
+    for s in splits:
+        if s not in SPLITS:
+            raise ValueError(f"unknown split {s!r}; valid: {SPLITS}")
+    return {s: load_split(path, s, inputs, outputs, diverging) for s in splits}
 
 
 class Normalizer:
