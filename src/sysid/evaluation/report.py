@@ -4,12 +4,16 @@ Logged metrics (``<cat>`` is ``id`` or ``ood``):
 
 * ``<cat>/{conv,div,overall}/{rmse,nrmse}`` -- accuracy in physical units (converging after
   the washout, diverging from x0 = 0), pooled over the outputs; NRMSE divides by the mean std
-  of the training outputs;
+  of the training outputs; ∞ if a prediction is not finite where the measurement is;
 * ``<cat>/{conv,div,overall}/{rmse,nrmse}_<output>`` -- the same per output (several outputs
   only); this NRMSE divides by the training std of that output;
 * ``<cat>/{conv,div}/{n_traj,n_diverged,n_converged}`` and ``<cat>/stability_agreement``
-  -- the divergence count of :mod:`sysid.evaluation.stability`;
-* regional certificate: ``<cat>/{conv,div}/n_inadmissible`` and
+  -- the escape test of :mod:`sysid.evaluation.stability` (n_diverged: escaped), graded by
+  the return margins ``<cat>/conv/mu_return_min`` (≥ 1: all returned) and
+  ``<cat>/div/mu_return_max`` (< 1: all escaped);
+* ``<cat>/{conv,div}/n_certified``, ``<cat>/conv/{mu_u_min,mu_y_min}``,
+  ``<cat>/div/mu_u_max`` -- input and output margins (0 without a certificate, ∞ for a
+  global one); regional certificate also ``<cat>/{conv,div}/n_inadmissible`` and
   ``<cat>/conv/{input_coverage,output_coverage}``;
 * ``certificate/{s,alpha,sigma_u,y_bar,sigma_over_umax,ybar_over_ymax}`` (``id`` only);
 * ``rv/{input,cert_input,cert_state}/{critical_factor,stable_up_to}`` (``id`` only).
@@ -18,9 +22,9 @@ Figures under ``evaluation/<cat>/`` (png, and tex when tikzplotlib works):
 
 * ``test_trajectories/``: ``predictions_{conv,div}`` (test trajectory 0 and four random
   others, measured vs predicted outputs, one axis each, and the input), ``zoom_{conv,div}``
-  (short windows at the start, middle and end of the first of them, ``evaluation.plot_horizon``
-  steps, one axis per output), ``phase_plane_{conv,div}`` (every test
-  trajectory, then zero input), ``outputs_zero_input_tail``;
+  (short windows at the beginning, middle and end after the washout of the first of them,
+  ``evaluation.plot_horizon`` steps, one axis per output), ``phase_plane_{conv,div}`` (every
+  test trajectory, then zero input), ``outputs_zero_input_tail``;
 * ``initial_states/phase_plane`` (``id``): random initial states, zero input;
 * ``violation/sweeps`` (``id``): diverged fraction over the violation factor.
 
@@ -132,7 +136,8 @@ def test_trajectory_figures(model, normalizer: Normalizer, raw: Split, test: Spl
                             y_bar: Optional[float], folder: Path, at_rest: bool) -> None:
     """``predictions_{conv,div}``: test trajectory 0 and four random others, measured vs
     predicted outputs (one axis each) and the input. ``zoom_{conv,div}``: the first two of them
-    on short windows (``evaluation.plot_horizon`` steps at the start, middle and end), one axis
+    on short windows (``evaluation.plot_horizon`` steps at the beginning, middle and end after
+    the washout), one axis
     per output. ``phase_plane_{conv,div}``: every test trajectory, driven
     by its input and then held at zero input for ``evaluation.padding`` steps (as in the
     divergence count). ``outputs_zero_input_tail``: the outputs of five of each over that
@@ -209,8 +214,8 @@ def evaluate_model(model, normalizer: Normalizer, cfg, data_path, out_dir, track
         logger.warning("normalization 'standard' shifts the origin: skipping the divergence "
                        "counts, the violation sweeps and the certificate ratios")
     else:
-        metrics.update({f"{cat}/{k}": v
-                        for k, v in divergence_counts(model, test, ec.padding, ec.eps).items()})
+        metrics.update({f"{cat}/{k}": v for k, v in divergence_counts(
+            model, test, ec.padding, ec.eps, ec.tail_window).items()})
     cert = certificate_summary(model, normalizer, test) if at_rest else {}
     if cat == "id":
         metrics.update(cert)
@@ -218,7 +223,8 @@ def evaluate_model(model, normalizer: Normalizer, cfg, data_path, out_dir, track
     summary: Dict[str, object] = {"metrics": metrics}
     if sweeps and at_rest:
         sw = violation_sweeps(model, test.conv, ec.factors, ec.n_verification,
-                              padding=ec.padding, eps=ec.eps, seed=cfg.seed)
+                              padding=ec.padding, eps=ec.eps, seed=cfg.seed,
+                              window=ec.tail_window)
         metrics.update(sweep_metrics(sw))
         summary["sweeps"] = sweep_table(sw)
         save_figure(sweep_figure(sw), eval_dir / "violation" / "sweeps")

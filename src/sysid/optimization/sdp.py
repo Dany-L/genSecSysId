@@ -1,14 +1,22 @@
 """Certificate SDPs for a DRN with fixed matrices θ (interior-point method).
 
-* :meth:`LurePlant.max_s` -- MaxS: the largest s for which (P, L, Λ) certify θ. Used after
-  an epoch whose training data breached the input condition, and once after training for
-  both training methods (:func:`sysid.training.maximize_certificate`).
+* :meth:`LurePlant.max_s` -- MaxS: the largest s for which (P, L, Λ) certify θ (LMI
+  parametrization, invariant set free). Used after an epoch whose training data breached the
+  input condition, and once after training of the interior-point method
+  (:func:`sysid.training.maximize_certificate`).
+* :meth:`LurePlant.max_s_unit_ball` -- MaxS for the direct parametrization, in the form of
+  the regional ISS theorem: invariant set the unit ball, s in the input supply (ŝ = 1/s² in
+  block (2, 2) of F), N = ΛH, locality G_i = [[Λ_i, nⁱ], [nⁱᵀ, Λ_i I]] ⪰ 0.
 * :meth:`LurePlant.bootstrap` -- MaxS with D21 free: makes the identity initialization
   feasible.
 * :meth:`LurePlant.feasibility` -- certificate repair after an optimizer step, with s fixed
   or free.
 
-All LMIs match :meth:`sysid.models.lmi.LmiDRN.lmis`; solved with MOSEK.
+The LMIs of ``max_s``, ``bootstrap`` and ``feasibility`` match
+:meth:`sysid.models.lmi.LmiDRN.lmis` (the dual form, P = X⁻¹ scaled); those of
+``max_s_unit_ball`` the certificate Γ builds into :class:`sysid.models.DirectDRN`. With
+P = ŝI the dual form is congruent to the theorem's form (Λ = ŝM⁻¹, N = ΛL/ŝ), so both give
+the same s on the unit ball. Solved with MOSEK.
 """
 
 from __future__ import annotations
@@ -32,6 +40,20 @@ class CertificateSolution:
     M: np.ndarray
     s: float
     D21: Optional[np.ndarray] = None  # bootstrap only
+
+
+@dataclass
+class UnitBallSolution:
+    """A certificate in the form of the regional ISS theorem: invariant set the unit ball,
+    Λ = diag(``lam``), N = ΛH, input scaling s (ŝ = 1/s²)."""
+
+    lam: np.ndarray
+    N: np.ndarray
+    s: float
+
+    @property
+    def H(self) -> np.ndarray:
+        return self.N / self.lam[:, None]
 
 
 @dataclass
@@ -81,6 +103,21 @@ class LurePlant:
                 return False
         return True
 
+    def holds_unit_ball(self, sol: UnitBallSolution) -> bool:
+        """Do the theorem's LMIs (F ≺ 0, G_i ≻ 0) hold for ``sol``, checked with eigenvalues
+        in numpy?"""
+        lam, N = np.asarray(sol.lam, dtype=np.float64), np.asarray(sol.N, dtype=np.float64)
+        F = np.asarray(self._F_unit_ball(np.diag(lam), N, 1.0 / sol.s**2).value,
+                       dtype=np.float64)
+        if not np.linalg.eigvalsh(0.5 * (F + F.T)).max() < 0:
+            return False
+        for l_i, n_i in zip(lam, N):
+            G = np.block([[np.array([[l_i]]), n_i[None, :]],
+                          [n_i[:, None], l_i * np.eye(self.nx)]])
+            if not np.linalg.eigvalsh(G).min() > 0:
+                return False
+        return True
+
     @property
     def nx(self) -> int:
         return self.A.shape[0]
@@ -101,6 +138,20 @@ class LurePlant:
             [np.zeros((nu, nx)), -np.eye(nu), D21.T, self.B.T],
             [self.C2 @ P + L, D21, -2 * M, M @ self.B2.T],
             [self.A @ P, self.B, self.B2 @ M, -P],
+        ])
+
+    def _F_unit_ball(self, Lam, N, s_hat):
+        """F of the regional ISS theorem (direct parametrization): the invariant set is the
+        unit ball and s sits in the input supply, ŝ = 1/s² in block (2, 2). F ⪯ 0 gives
+        |x⁺|² ≤ α²|x|² + ŝ|u|² minus the (nonnegative) sector term, so ‖u‖² ≤ s²(1 - α²|x|²)
+        keeps x⁺ in the unit ball."""
+        nx, nu = self.nx, self.nu
+        return cp.bmat([
+            [-(self.alpha**2) * np.eye(nx), np.zeros((nx, nu)), self.C2.T @ Lam + N.T,
+             self.A.T],
+            [np.zeros((nu, nx)), -s_hat * np.eye(nu), self.D21.T @ Lam, self.B.T],
+            [Lam @ self.C2 + N, Lam @ self.D21, -2 * Lam, self.B2.T],
+            [self.A, self.B, self.B2, -np.eye(nx)],
         ])
 
     def _locality(self, P, L, s_block):
@@ -126,6 +177,8 @@ class LurePlant:
         ``s_min`` adds the input floor s ≥ s_min (e.g. max_k ‖u_k‖ of the training data): the
         input condition ‖u_k‖² ≤ s² - α² x_kᵀ P⁻¹ x_k forces s ≥ ‖u_k‖ for every sample, so a
         certificate below the floor cannot admit the data. ``None`` when infeasible.
+        The invariant set E = {xᵀP⁻¹x ≤ s²} is free here (LMI parametrization); the direct
+        parametrization keeps the unit ball (:meth:`max_s_unit_ball`).
         """
         P = cp.Variable((self.nx, self.nx), symmetric=True)
         m = cp.Variable((self.nz, 1))
@@ -148,6 +201,35 @@ class LurePlant:
         if s_hat <= 0:
             return None
         return CertificateSolution(P.value, L.value, M.value, float(np.sqrt(1.0 / s_hat)))
+
+    def max_s_unit_ball(self, s_min: Optional[float] = None) -> Optional[UnitBallSolution]:
+        """MaxS in the form of the regional ISS theorem, for the direct parametrization:
+        minimize ŝ = 1/s² over (Λ, N, ŝ) subject to F ⪯ 0 (:meth:`_F_unit_ball`) and
+        G_i = [[Λ_i, nⁱ], [nⁱᵀ, Λ_i I]] ⪰ 0 (‖h_i‖ ≤ 1 with N = ΛH: the unit ball lies in the
+        locality polytope), both with the margin ``eps``. The invariant set stays the unit
+        ball, so a larger s enlarges the input map U(x) at every state. ``s_min`` as in
+        :meth:`max_s`. ``None`` when infeasible."""
+        lam = cp.Variable(self.nz)
+        Lam = cp.diag(lam)
+        N = cp.Variable((self.nz, self.nx))
+        s_hat = cp.Variable()
+        F = self._F_unit_ball(Lam, N, s_hat)
+        cons = [F << -self.eps * np.eye(F.shape[0])]
+        for i in range(self.nz):
+            n_i = N[i:i + 1, :]
+            G = cp.bmat([[cp.reshape(lam[i], (1, 1), order="C"), n_i],
+                         [n_i.T, lam[i] * np.eye(self.nx)]])
+            cons.append(G >> self.eps * np.eye(self.nx + 1))
+        if s_min is not None:
+            cons.append(s_hat <= 1.0 / float(s_min) ** 2)
+        if not self._solve(cp.Problem(cp.Minimize(s_hat), cons), "max-s (unit ball)"):
+            return None
+        s_hat_v = float(s_hat.value)
+        if s_hat_v <= 0:
+            return None
+        return UnitBallSolution(np.asarray(lam.value, dtype=np.float64).reshape(-1),
+                                np.asarray(N.value, dtype=np.float64),
+                                float(1.0 / np.sqrt(s_hat_v)))
 
     def bootstrap(self) -> Optional[CertificateSolution]:
         """MaxS with D21 as an additional variable (initialization only).

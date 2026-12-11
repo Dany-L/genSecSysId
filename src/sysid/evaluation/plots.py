@@ -429,16 +429,17 @@ def predictions_figure(u, y, y_hat, idx, washout: int = 0, y_bar: Optional[float
     return fig
 
 
-def zoom_windows(T: int, horizon: int) -> list:
-    """Short windows ``(start, stop)`` of a trajectory of length ``T``: its start (the
-    transient from the zero initial state), its middle and its end; fewer if ``T`` is short."""
-    h = int(max(1, min(horizon, T)))
-    if T <= h:
-        return [(0, T)]
-    if T < 3 * h:
-        return [(0, h), (T - h, T)]
-    mid = (T - h) // 2
-    return [(0, h), (mid, mid + h), (T - h, T)]
+def zoom_windows(T: int, horizon: int, washout: int = 0) -> list:
+    """Short windows ``(start, stop)`` of a trajectory of length ``T`` after its ``washout``
+    (unscored steps): their beginning, middle and end; fewer if what is left is short."""
+    s = washout if washout < T else 0
+    h = int(max(1, min(horizon, T - s)))
+    if T - s <= h:
+        return [(s, T)]
+    if T - s < 3 * h:
+        return [(s, s + h), (T - h, T)]
+    mid = s + (T - s - h) // 2
+    return [(s, s + h), (mid, mid + h), (T - h, T)]
 
 
 def _cut(pred, a: int, b: int):
@@ -448,9 +449,9 @@ def _cut(pred, a: int, b: int):
 
 def windows_figure(y, predictions, idx, horizon: int = 400, washout: int = 0,
                    output_names=None, title: str = "", units: str = ""):
-    """Short horizons: measured and predicted output on windows at the start, middle and end
-    (columns, :func:`zoom_windows`) of the trajectories ``idx``; one row per trajectory and
-    output, each output on its own axis.
+    """Short horizons: measured and predicted output on windows at the beginning, middle and end
+    after the washout (columns, :func:`zoom_windows`) of the trajectories ``idx``; one row per
+    trajectory and output, each output on its own axis.
 
     ``predictions`` is a list of ``(label, y_hat)`` with ``y_hat[i]`` the (T_i, ny) prediction of
     trajectory ``i`` (or a dict ``{(start, stop): window}``). One entry: the prediction and its
@@ -461,13 +462,13 @@ def windows_figure(y, predictions, idx, horizon: int = 400, washout: int = 0,
     ny = y[idx[0]].shape[1] if len(idx) else 1
     names = _output_names(ny, output_names)
     rows = [(i, ch) for i in idx for ch in range(ny)]
-    ncols = max((len(zoom_windows(len(y[i]), horizon)) for i in idx), default=1)
+    ncols = max((len(zoom_windows(len(y[i]), horizon, washout)) for i in idx), default=1)
     nrows = max(len(rows), 1)
     fig, axes = plt.subplots(nrows, ncols, figsize=(4.8 * ncols, 2.1 * nrows), squeeze=False)
     several = len(predictions) > 1
     colors = plt.cm.viridis(np.linspace(0.85, 0.15, len(predictions))) if several else None
     for r, (i, ch) in enumerate(rows):
-        wins = zoom_windows(len(y[i]), horizon)
+        wins = zoom_windows(len(y[i]), horizon, washout)
         for c in range(ncols):
             ax = axes[r, c]
             if c >= len(wins):
@@ -494,8 +495,6 @@ def windows_figure(y, predictions, idx, horizon: int = 400, washout: int = 0,
                     ax.plot(k, _mask_nonfinite(yh), color=f"C{ch}", linewidth=1.1, label=label)
                     ax.plot(k, _mask_nonfinite(yh - yt), color="0.55", linewidth=0.8,
                             label="error")
-            if a < washout < b:
-                ax.axvline(washout, color="grey", linestyle=":", linewidth=1, label="washout")
             if np.isfinite(yt).any():
                 # the measured range (a run-away prediction leaves the axis), unless the
                 # measurement is flat here (e.g. a record that ends at rest): then the prediction's

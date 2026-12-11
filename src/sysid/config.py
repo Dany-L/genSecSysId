@@ -173,8 +173,9 @@ class EvalConfig:
     """Evaluation after training (and by ``scripts/evaluate.py``)."""
 
     enabled: bool = True
-    padding: int = 500  # zero-input steps appended before classifying converged/diverged
-    eps: float = 0.1  # converged: ‖x_N‖ ≤ eps (state-space models) or ‖ŷ_N‖ ≤ eps (LSTM)
+    padding: int = 500  # zero-input steps (N_z) appended for the escape test
+    eps: float = 0.1  # returned to rest: ‖ŷ_k - ŷ⁰_k‖ ≤ eps (normalized) over the tail window
+    tail_window: int = 100  # last steps of the zero-input tail checked (at most padding)
     factors: List[float] = field(
         default_factory=lambda: [1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0])
     n_verification: int = 20  # trajectories per factor in the violation sweeps
@@ -230,6 +231,9 @@ class Config:
                 or t.progress_snapshots < 0):
             raise ValueError("evaluation.plot_horizon must be >= 1 and "
                              "train.progress_trajectories, train.progress_snapshots >= 0")
+        if self.evaluation.tail_window < 1:
+            raise ValueError("evaluation.tail_window must be >= 1, got "
+                             f"{self.evaluation.tail_window}")
         if m.type == "ssm":
             if self.init.method != "random":
                 raise ValueError("model.type 'ssm' uses init.method 'random' (S4D-Lin)")
@@ -333,5 +337,5 @@ def apply_overrides(d: Dict[str, Any], overrides: List[str]) -> Dict[str, Any]:
 
 
 def load_config(path: Union[str, Path], overrides: Optional[List[str]] = None) -> Config:
-    d = yaml.safe_load(Path(path).expanduser().read_text()) or {}
+    d = yaml.safe_load(Path(path).expanduser().read_text(encoding="utf-8")) or {}
     return config_from_dict(apply_overrides(d, overrides or []))

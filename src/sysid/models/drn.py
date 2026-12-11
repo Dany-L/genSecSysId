@@ -18,13 +18,13 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple, Union
 
 import numpy as np
 import torch
 from torch import nn
 
-from ..optimization.sdp import CertificateSolution, LurePlant
+from ..optimization.sdp import CertificateSolution, LurePlant, UnitBallSolution
 from .parametrization import free_parameter_shapes, gamma, gamma_inverse
 
 Tensor = torch.Tensor
@@ -114,11 +114,27 @@ class Certificate:
         quad = torch.einsum("bti,ij,btj->bt", x, X, x)
         return (u**2).sum(-1) - self.s**2 * (1.0 - self.alpha**2 * quad)
 
-    def output_inside(self, C: np.ndarray, y: np.ndarray, tol: float = 1e-9) -> np.ndarray:
-        """Which outputs y (…, ny) lie in {Cx : x ∈ E} (same units as C); NaN y -> False.
+    def input_gauge(self, u: Tensor, x: Tensor) -> Tensor:
+        """γ(x_k, u_k) = max(√(x_kᵀXx_k), √(α² x_kᵀXx_k + ‖u_k‖²/s²)) for u (batch, N, nu) and
+        x (batch, ≥N, nx); ∞ for a non-finite state.
 
-        y is inside iff it is in the range of C and min {xᵀXx : Cx = y} = yᵀ(MMᵀ)⁺y ≤ 1 with
-        M = C R⁻¹, X = RᵀR. This also covers a degenerate output set (ny > nx).
+        γ is the gauge of the admissible set {(x, u) : x ∈ E, u ∈ U(x)}: the smallest c with
+        (x_k, u_k)/c admissible. So the step is admissible iff γ ≤ 1. γ is positively
+        homogeneous and finite outside E as well. Its second term is √(1 + c_k/s²), with c_k
+        from :meth:`margin`."""
+        x = x[:, : u.shape[1]]
+        X = torch.as_tensor(self.X, dtype=x.dtype, device=x.device)
+        quad = torch.einsum("bti,ij,btj->bt", x, X, x).clamp_min(0.0)
+        joint = self.alpha**2 * quad + (u**2).sum(-1) / self.s**2
+        g = torch.sqrt(torch.maximum(quad, joint))
+        return torch.where(torch.isfinite(g), g, torch.full_like(g, math.inf))
+
+    def output_gauge(self, C: np.ndarray, y: np.ndarray, tol: float = 1e-9) -> np.ndarray:
+        """g_y(y) = √(yᵀYy) with Y = (C X⁻¹ Cᵀ)⁻¹, for outputs y (…, ny) in the units of C:
+        y lies in the certified output set {Cx : x ∈ E} iff g_y ≤ 1.
+
+        Computed as min {√(xᵀXx) : Cx = y} = √(yᵀ(MMᵀ)⁺y) with M = C R⁻¹, X = RᵀR; ∞ for y
+        outside the range of C (a degenerate output set, ny > nx) and for non-finite y.
         """
         R = np.linalg.cholesky(self.X).T
         M = C @ np.linalg.inv(R)
@@ -128,7 +144,13 @@ class Certificate:
             q = np.einsum("...i,ij,...j->...", y, G, y)
             in_range = np.linalg.norm(y - y @ (M @ M.T @ G).T, axis=-1) <= tol * (
                 1.0 + np.linalg.norm(y, axis=-1))
-        return np.isfinite(q) & in_range & (q <= 1.0)
+        ok = np.isfinite(q) & in_range
+        return np.where(ok, np.sqrt(np.clip(np.where(ok, q, 0.0), 0.0, None)), np.inf)
+
+    def output_inside(self, C: np.ndarray, y: np.ndarray, tol: float = 1e-9) -> np.ndarray:
+        """Which outputs y (…, ny) lie in {Cx : x ∈ E} (:meth:`output_gauge` ≤ 1); NaN y ->
+        False."""
+        return self.output_gauge(C, y, tol) <= 1.0
 
     def output_half_width(self, C: np.ndarray, y_scale: np.ndarray) -> float:
         """ȳ: half-width of the certified output set {Cx : x ∈ E} in physical units.
@@ -211,11 +233,13 @@ class DirectDRN(DRN):
     and s = exp(ŝ) are parameters; whether they are trained is set by ``train_alpha`` /
     ``train_s``. C is free.
 
-    After training, :meth:`maximize_s` may find a larger certificate for the trained matrices
-    (post-processing). It is stored in the buffers ``cert_X``, ``cert_H``, ``cert_s`` (saved
-    with the model; ``cert_s`` is 0 while there is none) and returned by
-    :meth:`certificate` instead of the parametrization's. Changing θ̂ or switching to
-    training mode drops it, since it only holds for the matrices it was computed for.
+    After training, :meth:`maximize_s` may find a larger s for the trained matrices on the same
+    invariant set, the unit ball (post-processing). It is stored in the buffers ``cert_X``,
+    ``cert_H``, ``cert_s`` (saved with the model; ``cert_s`` is 0 while there is none) and
+    returned by :meth:`certificate` instead of the parametrization's. Changing θ̂ or switching
+    to training mode drops it, since it only holds for the matrices it was computed for.
+    ``cert_X`` is then I. The earlier MaxS, which also freed X, is ``maximize_s(unit_ball=
+    False)``; its checkpoints hold an ellipsoid in ``cert_X`` and are evaluated on it.
     """
 
     def __init__(self, nu: int, ny: int, nx: int, nz: int, certificate: str = "regional",
@@ -304,28 +328,43 @@ class DirectDRN(DRN):
                            s=float(self.s), alpha=float(self.alpha))
 
     @torch.no_grad()
-    def maximize_s(self) -> Optional[CertificateSolution]:
-        """Post-processing: the largest regional certificate of the trained matrices.
+    def maximize_s(self, unit_ball: bool = True
+                   ) -> Optional[Union[UnitBallSolution, CertificateSolution]]:
+        """Post-processing: the largest regional certificate of the trained matrices on the
+        unit ball.
 
         Γ certifies (A, B, B2, C2, D21) with X = I and the trained s, which need not be the
-        largest s for these matrices. MaxS (:meth:`LurePlant.max_s`) keeps the matrices and α
-        fixed and frees X, Λ, H and s. Its certificate is stored if s grows and the LMIs hold
-        numerically; the model and its predictions do not change. Returns the stored
+        largest s for these matrices. MaxS (:meth:`LurePlant.max_s_unit_ball`, the LMIs of the
+        regional ISS theorem) keeps the matrices, α and the invariant set (the unit ball,
+        X = I) fixed and frees Λ, N = ΛH and ŝ = 1/s², so a larger s enlarges the input map at
+        every state, U_new(x) ⊇ U_old(x). Its certificate is stored if s grows and the LMIs
+        hold numerically; the model and its predictions do not change. Returns the stored
         solution, else ``None`` (global certificate, MaxS infeasible or not larger).
+
+        ``unit_ball=False`` is the earlier MaxS (until 8 Dec 2026), kept to reproduce older
+        results: :meth:`LurePlant.max_s` frees X as well, so the invariant set becomes an
+        ellipsoid {xᵀXx ≤ 1} and the input maps before and after are not nested.
         """
         if self.certificate_kind != "regional":
             return None
         m = self.matrices()
         plant = LurePlant.from_matrices(m["A"], m["B"], m["B2"], m["C2"], m["D21"],
                                         float(self.alpha))
-        sol = plant.max_s()
-        if sol is None or sol.s <= self.certificate().s or not plant.holds(sol):
-            return None
-        cert = Certificate.from_lmi(self.certificate_kind, sol.P, sol.L, sol.s,
-                                    float(self.alpha))
-        self.cert_X.copy_(torch.as_tensor(cert.X))
-        self.cert_H.copy_(torch.as_tensor(cert.H))
-        self.cert_s.fill_(cert.s)
+        if unit_ball:
+            sol = plant.max_s_unit_ball()
+            if sol is None or sol.s <= self.certificate().s or not plant.holds_unit_ball(sol):
+                return None
+            X, H, s = np.eye(self.nx), sol.H, sol.s
+        else:
+            sol = plant.max_s()
+            if sol is None or sol.s <= self.certificate().s or not plant.holds(sol):
+                return None
+            cert = Certificate.from_lmi(self.certificate_kind, sol.P, sol.L, sol.s,
+                                        float(self.alpha))
+            X, H, s = cert.X, cert.H, cert.s
+        self.cert_X.copy_(torch.as_tensor(X, dtype=self.cert_X.dtype))
+        self.cert_H.copy_(torch.as_tensor(H, dtype=self.cert_H.dtype))
+        self.cert_s.fill_(s)
         return sol
 
     def drop_post_processing(self) -> None:

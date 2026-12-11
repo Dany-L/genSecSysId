@@ -11,21 +11,21 @@ def compute_metrics(
     output_scale: float = None,
 ) -> Dict[str, float]:
     """
-    Compute various evaluation metrics, ignoring NaN values.
+    Compute various evaluation metrics on the samples with a finite target.
 
     Args:
-        e_hat: Predicted output values (may contain NaN for invalid regions)
+        e_hat: Predicted output values (NaN where the target is NaN, e.g. padding)
         e: Output (target) values (may contain NaN for invalid regions)
         output_scale: Denominator for NRMSE. When provided (e.g. training-data
             std or range), NRMSE is scale-invariant across train/test splits.
             When None, falls back to the test-data range (max - min).
 
     Returns:
-        Dictionary of metrics (computed only on finite values)
+        Dictionary of metrics. A prediction that is not finite where the target is (the
+        rollout left the floats) makes every error ∞ (r2 -∞) instead of being skipped.
     """
-    # Identify valid (finite) entries
-    valid = np.isfinite(e) & np.isfinite(e_hat)
-    
+    valid = np.isfinite(e)
+
     if not valid.any():
         # No valid values to compute metrics on
         return {
@@ -36,10 +36,13 @@ def compute_metrics(
             "nrmse": float('nan'),
             "max_error": float('nan'),
         }
-    
-    # Extract valid entries only
+
     e_hat_valid = e_hat[valid]
     e_valid = e[valid]
+    if not np.isfinite(e_hat_valid).all():
+        inf = float("inf")
+        return {"mse": inf, "rmse": inf, "mae": inf, "r2": -inf, "nrmse": inf,
+                "max_error": inf}
 
     # Mean Squared Error
     mse = np.mean((e_hat_valid - e_valid) ** 2)

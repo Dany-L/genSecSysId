@@ -9,6 +9,7 @@ import torch
 from sysid.config import config_from_dict
 from sysid.data import Normalizer
 from sysid.models import DirectDRN, load_model, save_model
+from sysid.optimization import LurePlant, UnitBallSolution
 from sysid.training import maximize_certificate
 
 from tests.solver_utils import mosek_available
@@ -61,11 +62,42 @@ def test_post_processing_finds_a_larger_valid_certificate_and_keeps_the_model():
                    "fit/s_gain": pytest.approx(cert.s / 0.3)}
     assert model.post_processed and trained.s < cert.s < 100  # finite: no global certificate
     assert cert.alpha == trained.alpha
+    # the invariant set stays the unit ball, so U_new(x) ⊇ U_old(x) at every state
+    np.testing.assert_allclose(cert.X, np.eye(2), atol=1e-9)
     with torch.no_grad():
         assert torch.equal(model(u), y_before)  # the matrices are untouched
     _assert_invariant(model, cert)
     with pytest.raises(AssertionError):  # the check has teeth: a too large s leaves E
         _assert_invariant(model, dataclasses.replace(cert, s=3 * cert.s))
+
+
+def test_max_s_solves_the_lmis_of_the_regional_iss_theorem():
+    """Γ's own certificate (Λ, N = ΛH, s) satisfies the theorem's LMIs (unit ball, ŝ = 1/s² in
+    the input block), the same LMIs MaxS solves, so MaxS can only enlarge s."""
+    model = _model(s=0.3)
+    g = {k: v.detach().numpy() for k, v in model._gamma().items()}
+    plant = LurePlant.from_matrices(g["A"], g["B"], g["B2"], g["C2"], g["D21"],
+                                    float(model.alpha))
+    trained = UnitBallSolution(g["Lam"], np.diag(g["Lam"]) @ g["H"], 0.3)
+    assert plant.holds_unit_ball(trained)
+    assert not plant.holds_unit_ball(dataclasses.replace(trained, s=10.0))  # s too large
+    sol = model.maximize_s()
+    assert sol is not None and sol.s > 0.3 and plant.holds_unit_ball(sol)
+    assert np.linalg.norm(sol.H, axis=1).max() <= 1 + 1e-9  # the unit ball in L(H)
+    np.testing.assert_allclose(model.certificate().H, sol.H)
+    assert model.certificate().s == pytest.approx(sol.s)
+
+
+def test_the_earlier_max_s_frees_the_invariant_set():
+    """``unit_ball=False`` keeps the MaxS from before 8 Dec 2026: X is free (P = ŝI is one
+    choice), so s is at least the unit-ball optimum, on an ellipsoid that is still invariant."""
+    ball, free = _model(s=0.3), _model(s=0.3)
+    ball.maximize_s()
+    assert free.maximize_s(unit_ball=False) is not None
+    cert = free.certificate()
+    assert cert.s >= ball.certificate().s * (1 - 1e-5)
+    assert not np.allclose(cert.X, np.eye(2), atol=1e-3)
+    _assert_invariant(free, cert)
 
 
 def test_the_trained_certificate_is_kept_if_max_s_is_not_larger():

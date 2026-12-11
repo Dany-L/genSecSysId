@@ -1,0 +1,54 @@
+# Softening Duffing oscillator, S4D baseline (settings of the pre-merge Duffing S4D baseline
+# t0121: 4 layers, H = 64, N = 64, stable A; val conv NRMSE 0.097). Differences: the relative
+# diverging loss has no eps (t0121: 1.0); epochs and early stopping bound the run instead of
+# t0121's 155-minute budget (best epoch 169, ~7 s per epoch on the GTX 1060). On the CPU an
+# epoch is much slower.
+data:
+  path: ~/genSecSysId-Data/data/Duffing/id
+  inputs: [u]
+  outputs: [q]
+  normalization: scale_only
+  sequence_length: 1000
+  stride: 500
+  batch_size: 32
+  washout: 500
+  diverging: true
+  diverging_batch_size: 30
+  diverging_loss: relative
+  diverging_steps: separate
+
+model:
+  type: ssm
+  ssm:
+    width: 64
+    state_size: 64
+    num_layers: 4
+    dt_min: 1.0e-3
+    dt_max: 1.0e-1
+    a_real: exp
+    norm: none
+    dropout: 0.0
+
+init:
+  method: random
+
+train:
+  method: direct
+  epochs: 10
+  lr: 3.0e-3
+  weight_decay: 0.0
+  grad_clip: 10.0
+  lr_patience: 50
+  lr_factor: 0.25
+  min_lr: 0.0
+  early_stopping_patience: 300
+  monitor: conv
+
+mlflow:
+  tracking_uri: http://mlflowui.informatik.uni-stuttgart.de/
+  enabled: true
+  experiment: duffing
+
+seed: 0
+device: cuda
+output_dir: ~/genSecSysId-Data/runs

@@ -151,6 +151,12 @@ def test_removed_keys_of_saved_runs_are_dropped(caplog):
         config_from_dict({"evaluation": {"true_dynamic": None}})
 
 
+def test_the_escape_test_window_must_be_positive():
+    assert config_from_dict({}).evaluation.tail_window == 100
+    with pytest.raises(ValueError, match="tail_window"):
+        config_from_dict({"evaluation": {"tail_window": 0}})
+
+
 def test_identity_init_is_allowed_for_the_direct_parametrization():
     cfg = config_from_dict({"init": {"method": "identity"}, "train": {"method": "direct"}})
     assert cfg.init.method == "identity" and cfg.init.identity.direct_s_fraction == 0.9

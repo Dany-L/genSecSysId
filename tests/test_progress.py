@@ -61,6 +61,10 @@ def test_zoom_windows():
     assert zoom_windows(100, 400) == [(0, 100)]
     assert zoom_windows(500, 400) == [(0, 400), (100, 500)]
     assert zoom_windows(2000, 400) == [(0, 400), (800, 1200), (1600, 2000)]
+    # after the washout (not scored); all of the trajectory if nothing is left
+    assert zoom_windows(2000, 400, 500) == [(500, 900), (1050, 1450), (1600, 2000)]
+    assert zoom_windows(1000, 400, 500) == [(500, 900), (600, 1000)]
+    assert zoom_windows(300, 400, 500) == [(0, 300)]
 
 
 def test_accuracy_per_output_divides_by_each_outputs_training_std():
@@ -95,7 +99,7 @@ def test_windows_figure(several):
     T = 1500
     y = [np.random.randn(T, 2), np.random.randn(700, 2)]
     full = [a + 0.1 for a in y]
-    wins = [{w: a[w[0]:w[1]] for w in zoom_windows(len(a), 400)} for a in full]
+    wins = [{w: a[w[0]:w[1]] for w in zoom_windows(len(a), 400, 50)} for a in full]
     preds = [("epoch 1", wins), ("best", full)] if several else [("predicted", full)]
     fig = windows_figure(y, preds, [0, 1], horizon=400, washout=50, output_names=["p", "q"])
     assert len(fig.axes) == 4 * 3  # 2 trajectories x 2 outputs, 3 windows (the short one: 2)

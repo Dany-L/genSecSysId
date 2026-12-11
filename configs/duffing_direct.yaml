@@ -41,7 +41,7 @@ regularization:
 
 train:
   method: direct
-  epochs: 500
+  epochs: 10
   lr: 1.0e-3
   grad_clip: 1.0
   lr_patience: 20
@@ -56,6 +56,7 @@ evaluation:
   n_verification: 20
 
 mlflow:
+  tracking_uri: http://mlflowui.informatik.uni-stuttgart.de/
   enabled: true
   experiment: duffing
 

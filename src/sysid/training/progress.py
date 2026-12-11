@@ -32,7 +32,7 @@ class Progress:
         self.traj = Trajectories(list(conv.u[:n]), list(conv.y[:n]))
         self.horizon, self.washout, self.device = horizon, washout, device
         self.names, self.n_snapshots = output_names, n_snapshots
-        self.windows = [zoom_windows(len(y), horizon) for y in self.traj.y]
+        self.windows = [zoom_windows(len(y), horizon, washout) for y in self.traj.y]
         self.every = 1  # spacing of the kept epochs
         self.kept: List[tuple] = []  # (epoch, windows)
         self.snapshots: List[tuple] = []  # (label, windows) logged, for the evolution figure
