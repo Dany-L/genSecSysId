@@ -26,6 +26,7 @@ parametrization has X = I (E is the unit ball), the interior-point model X = P�
 | global (baseline) | `model.certificate: global` | H = 0, the standard sector condition; either method |
 | unconstrained | `model.certificate: none` | free matrices, plain Adam |
 | LSTM | `model.type: lstm` | plain Adam |
+| S4D (deep diagonal state-space model) | `model.type: ssm`, options `model.ssm.*` | plain Adam |
 
 The interior-point method is the algorithm of the best regional Duffing model so far
 (run `3915a97b4fcd4c91a8101da09ccba3ce`, duffing-soft-12); `configs/duffing_interior_point.yaml`
@@ -93,7 +94,7 @@ post-processing) get MaxS first. Unknown config keys are errors; keys that were 
 
 ## What is logged to MLflow
 
-Tags: `arm` (`regional-ip`, `regional-direct`, `global-ip`, `global-direct`, `none`, `lstm`),
+Tags: `arm` (`regional-ip`, `regional-direct`, `global-ip`, `global-direct`, `none`, `lstm`, `ssm`),
 `model.type`, `model.certificate`, `train.method`, plus the sweep tags. Params: the config
 entries that matter for the arm and `model.trainable_parameters` (the full config is the
 `config.yaml` artifact).
@@ -147,7 +148,7 @@ Runs of the pre-merge pipeline used other names (`id/conv/eval_nrmse`, …);
 |---|---|
 | `src/sysid/config.py` | dataclass config with strict keys |
 | `src/sysid/data/` | CSV folders, normalization, windows, padding; benchmark preparation |
-| `src/sysid/models/` | `drn.py` (rollout, `FreeDRN`, `DirectDRN`, `Certificate`), `parametrization.py` (Γ), `lmi.py` (`LmiDRN`), `lstm.py` |
+| `src/sysid/models/` | `drn.py` (rollout, `FreeDRN`, `DirectDRN`, `Certificate`), `parametrization.py` (Γ), `lmi.py` (`LmiDRN`), `lstm.py`, `ssm.py` (`S4D`) |
 | `src/sysid/optimization/sdp.py` | MaxS, bootstrap and feasibility SDPs |
 | `src/sysid/training/` | shared loop (`trainer.py`), `interior_point.py`, initialization, run pipeline |
 | `src/sysid/evaluation/` | accuracy, divergence counts and sweeps (`stability.py`), figures, report |

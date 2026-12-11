@@ -62,8 +62,11 @@ def test_evaluation_reproduces_the_logged_metrics_and_the_notebook_count():
     # id/{conv,div}/eval_rmse logged by the pre-merge evaluate.py
     assert np.isclose(acc["conv/rmse"], 0.010324382396411445, rtol=1e-9)
     assert np.isclose(acc["div/rmse"], 0.09733658140377047, rtol=1e-9)
-    counts = divergence_counts(model, Split(norm.apply(raw.conv), norm.apply(raw.div)))
-    # notebooks/compare_run_ids.ipynb, results/tables/divergence-admissibility.tex
+    # notebooks/compare_run_ids.ipynb, results/tables/divergence-admissibility.tex: 7 of 15
+    # escape. Each trajectory gets its own zero tail; after 500 steps all 15 diverging ones are
+    # still on their way back (slow returns), from 2000 steps on the verdict no longer changes.
+    counts = divergence_counts(model, Split(norm.apply(raw.conv), norm.apply(raw.div)),
+                               padding=2000)
     assert (counts["div/n_diverged"], counts["div/n_traj"]) == (7, 15)
     assert (counts["conv/n_diverged"], counts["conv/n_traj"]) == (0, 30)
 

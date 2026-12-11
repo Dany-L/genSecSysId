@@ -2,9 +2,13 @@
 
 Training ends with *a* certificate, not necessarily the largest one for the trained matrices
 θ = (A, B, B2, C2, D21): the barrier of the interior-point method only ever pushes s down,
-and the direct parametrization ties the certificate to X = I and the trained s. MaxS
-(:meth:`sysid.optimization.LurePlant.max_s`) keeps θ and α fixed and maximizes s over the
-certificate variables (X, Λ, H). The model and its predictions do not change; the evaluation
+and the direct parametrization ties the certificate to the trained s. MaxS keeps θ and α
+fixed and maximizes s over the certificate variables: for the direct parametrization
+(:meth:`sysid.optimization.LurePlant.max_s_unit_ball`, the LMIs of the regional ISS theorem)
+Λ and N = ΛH with the invariant set fixed to the unit ball (X = I), so a gain in s enlarges
+the input map at every state; for the interior-point model
+(:meth:`sysid.optimization.LurePlant.max_s`) also its P. The model and its predictions do not
+change; the evaluation
 reports the post-processed certificate (``certificate/*``). Logged here:
 
 * ``fit/s_trained`` -- the s that training ended with;
@@ -40,7 +44,7 @@ def maximize_certificate(model) -> Dict[str, float]:
         s_max = model.certificate().s
         logger.info("post-training MaxS: s %.4g -> %.4g (x %.3g)", s_trained, s_max,
                     s_max / s_trained)
-        if s_max > 0.5 / math.sqrt(EPS):  # the locality LMIs' margin caps s at 1/√EPS
+        if s_max > 0.5 / math.sqrt(EPS):  # the LMI margins cap s at 1/√EPS (ŝ ≥ EPS)
             logger.warning("MaxS reached the solver bound s ≈ 1/√%g: the trained matrices "
                            "satisfy the global sector condition (s is unbounded)", EPS)
     return {"fit/s_trained": s_trained, "fit/s_gain": model.certificate().s / s_trained}

@@ -76,3 +76,20 @@ class TestComputeMetricsOutputScale:
         assert m_no_scale["rmse"] == pytest.approx(m_scaled["rmse"], rel=1e-9)
         assert m_no_scale["mse"] == pytest.approx(m_scaled["mse"], rel=1e-9)
         assert m_no_scale["mae"] == pytest.approx(m_scaled["mae"], rel=1e-9)
+
+
+class TestComputeMetricsNonFinite:
+    """A missing target (padding) is skipped; a prediction that left the floats is not."""
+
+    def test_nan_targets_are_skipped(self):
+        e = np.array([[0.0], [1.0], [np.nan]])
+        e_hat = np.array([[0.1], [1.1], [np.nan]])
+        assert compute_metrics(e_hat, e, output_scale=1.0)["rmse"] == pytest.approx(0.1)
+
+    @pytest.mark.parametrize("bad", [np.inf, np.nan])
+    def test_a_nonfinite_prediction_makes_the_error_infinite(self, bad):
+        e = np.array([[0.0], [1.0], [2.0]])
+        e_hat = np.array([[0.1], [bad], [2.1]])
+        m = compute_metrics(e_hat, e, output_scale=1.0)
+        assert m["rmse"] == m["nrmse"] == m["mse"] == m["max_error"] == np.inf
+        assert m["r2"] == -np.inf
