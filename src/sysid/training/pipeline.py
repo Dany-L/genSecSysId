@@ -14,9 +14,10 @@ import yaml
 from ..config import Config
 from ..data import Normalizer, Split, load_dataset, max_input_norm, save_json
 from ..models import DirectDRN, FreeDRN, LmiDRN, build_model, save_model
+from ..models.drn import rollout_mode
 from .init import bootstrap, esn_init, identity_init, identity_init_direct
 from .postprocess import maximize_certificate
-from .trainer import Tracker, flatten, fit, validate
+from .trainer import Tracker, check_fast_rollout, flatten, fit, validate
 
 logger = logging.getLogger(__name__)
 
@@ -123,13 +124,16 @@ def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = Tru
         tracker.params(run_params(cfg))
         tracker.params({"model.trainable_parameters": sum(
             p.numel() for p in model.parameters() if p.requires_grad)})
-        init_info = initialize(model, cfg, data, norm)  # on the CPU (SDPs, ridge readout)
-        model.to(cfg.device)
-        init_eval = validate(model, data["validation"], dc.washout, cfg.device, dc.outputs)
-        tracker.metrics({f"val/{k}": v for k, v in init_eval.items()}, step=0)
-        logger.info("initial validation: %s", init_eval)
+        # train.fast_rollout: the start (ESN states), the initial validation and the training
+        # use the compiled rollout; everything after fit (MaxS, saving, evaluation) the reference.
+        with rollout_mode(model, check_fast_rollout(cfg)):
+            init_info = initialize(model, cfg, data, norm)  # on the CPU (SDPs, ridge readout)
+            model.to(cfg.device)
+            init_eval = validate(model, data["validation"], dc.washout, cfg.device, dc.outputs)
+            tracker.metrics({f"val/{k}": v for k, v in init_eval.items()}, step=0)
+            logger.info("initial validation: %s", init_eval)
 
-        result = fit(model, cfg, data["train"], data["validation"], tracker)
+            result = fit(model, cfg, data["train"], data["validation"], tracker)
         final = dict(result["fit"])
         final.update(maximize_certificate(model))  # post-processing (regional certificates)
         tracker.metrics(final)
