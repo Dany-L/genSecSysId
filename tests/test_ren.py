@@ -117,8 +117,8 @@ def _cfg(root, out, model=None, init=None, train=None, evaluate=False):
 
 
 def test_config_and_factory(tmp_path):
-    cfg = _cfg(tmp_path, tmp_path / "out", model={"ren": {"nv": 6, "activation": "relu",
-                                                           "alpha_bar": 0.9}})
+    ren = {"nv": 6, "activation": "relu", "alpha_bar": 0.9}
+    cfg = _cfg(tmp_path, tmp_path / "out", model={"ren": ren})
     model = build_model(cfg, 1, 2, max_input=1.0)
     assert isinstance(model, ContractingREN)
     assert (model.nx, model.nv, model.activation, model.alpha_bar) == (2, 6, "relu", 0.9)

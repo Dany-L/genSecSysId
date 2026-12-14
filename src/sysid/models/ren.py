@@ -80,8 +80,8 @@ def _forward(A, B1, C1, D11, Bu, Du, x0, X, V, W, act):
         for k in range(N):
             for j in range(q):
                 s = Du[i, k, j]
-                for l in range(nx):
-                    s += C1[j, l] * X[i, k, l]
+                for c in range(nx):
+                    s += C1[j, c] * X[i, k, c]
                 for m in range(j):
                     s += D11[j, m] * W[i, k, m]
                 V[i, k, j] = s
@@ -95,8 +95,8 @@ def _forward(A, B1, C1, D11, Bu, Du, x0, X, V, W, act):
                     W[i, k, j] = 0.0
             for r in range(nx):
                 s = Bu[i, k, r]
-                for l in range(nx):
-                    s += A[r, l] * X[i, k, l]
+                for c in range(nx):
+                    s += A[r, c] * X[i, k, c]
                 for j in range(q):
                     s += B1[r, j] * W[i, k, j]
                 X[i, k + 1, r] = s
@@ -130,13 +130,13 @@ def _backward(A, B1, C1, D11, GX, GW, V, W, Lam, NU, act):
                     NU[i, k, j] = s
                 else:
                     NU[i, k, j] = 0.0
-            for l in range(nx):
-                s = GX[i, k, l]
+            for c in range(nx):
+                s = GX[i, k, c]
                 for r in range(nx):
-                    s += Lam[i, k + 1, r] * A[r, l]
+                    s += Lam[i, k + 1, r] * A[r, c]
                 for j in range(q):
-                    s += NU[i, k, j] * C1[j, l]
-                Lam[i, k, l] = s
+                    s += NU[i, k, j] * C1[j, c]
+                Lam[i, k, c] = s
 
 
 def _np(t: Tensor) -> np.ndarray:
