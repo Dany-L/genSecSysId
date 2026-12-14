@@ -13,7 +13,7 @@ import yaml
 
 from ..config import Config
 from ..data import Normalizer, Split, load_dataset, max_input_norm, save_json
-from ..models import DirectDRN, FreeDRN, LmiDRN, build_model, save_model
+from ..models import ContractingREN, DirectDRN, FreeDRN, LmiDRN, build_model, save_model
 from ..models.drn import rollout_mode
 from .init import bootstrap, esn_init, identity_init, identity_init_direct
 from .postprocess import maximize_certificate
@@ -31,6 +31,10 @@ def initialize(model, cfg: Config, data: Dict[str, Split], normalizer: Normalize
                ) -> Dict[str, Any]:
     """Apply ``init.method`` to ``model`` in place; returns a summary."""
     method = cfg.init.method
+    if isinstance(model, ContractingREN):
+        if method == "identity":
+            model.init_identity(a=cfg.model.ren.init_a)
+        return {"method": method}
     if method == "identity":
         if isinstance(model, DirectDRN):
             return {"method": "identity", **identity_init_direct(
@@ -71,8 +75,8 @@ def initialize(model, cfg: Config, data: Dict[str, Split], normalizer: Normalize
 
 def arm(cfg: Config) -> str:
     """One label per compared model: regional-ip, regional-direct, global-ip, global-direct,
-    none, lstm, ssm."""
-    if cfg.model.type in ("lstm", "ssm"):
+    none, lstm, ssm, ren."""
+    if cfg.model.type in ("lstm", "ssm", "ren"):
         return cfg.model.type
     if cfg.model.certificate == "none":
         return "none"
@@ -90,13 +94,15 @@ def run_params(cfg: Config) -> Dict[str, Any]:
         model = {"type": m["type"], "hidden_size": m["hidden_size"], "num_layers": m["num_layers"]}
     elif cfg.model.type == "ssm":
         model = {"type": m["type"], "ssm": m["ssm"]}
+    elif cfg.model.type == "ren":
+        model = {"type": m["type"], "nx": m["nx"], "ren": m["ren"]}
     else:
         keys = ["type", "certificate", "nx", "nz"]
         if cfg.model.certificate != "none":
             keys += ["alpha", "s"] + (["eps"] if cfg.train.method == "direct" else [])
         model = {k: m[k] for k in keys}
     init = {"method": cfg.init.method}
-    if cfg.init.method in ("esn", "identity"):
+    if cfg.init.method in ("esn", "identity") and cfg.model.type == "drn":
         init[cfg.init.method] = d["init"][cfg.init.method]
     train = {k: v for k, v in d["train"].items() if k != "interior_point"}
     out = {"data": data, "model": model, "init": init, "train": train, "seed": cfg.seed,
@@ -125,7 +131,8 @@ def run(cfg: Config, tags: Optional[Dict[str, str]] = None, evaluate: bool = Tru
     model = build_model(cfg, nu, ny, max_input_norm(data["train"].conv))
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    certificate = cfg.model.certificate if cfg.model.type == "drn" else "none"
+    # the C-REN is contracting, i.e. globally stable for every parameter value
+    certificate = {"drn": cfg.model.certificate, "ren": "global"}.get(cfg.model.type, "none")
     name = cfg.mlflow.run_name or f"{cfg.model.type}-{certificate}-{cfg.train.method}-{stamp}"
     tags = {"arm": arm(cfg), "model.type": cfg.model.type, "model.certificate": certificate,
             "train.method": cfg.train.method, **(tags or {})}

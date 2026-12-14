@@ -31,7 +31,7 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-MODEL_TYPES = ("drn", "lstm", "ssm")
+MODEL_TYPES = ("drn", "lstm", "ssm", "ren")
 CERTIFICATES = ("regional", "global", "none")
 TRAIN_METHODS = ("direct", "interior_point")
 INIT_METHODS = ("esn", "identity", "random")
@@ -82,8 +82,20 @@ class SsmConfig:
 
 
 @dataclass
+class RenConfig:
+    """C-REN baseline (``model.type: ren``, :class:`sysid.models.ContractingREN`): acyclic
+    contracting REN, direct parametrization; its state dimension is ``model.nx``."""
+
+    nv: int = 32  # q, neurons of the equilibrium layer
+    activation: str = "tanh"  # tanh | relu
+    alpha_bar: float = 1.0  # contraction-rate bound (1 = the paper's C-REN)
+    eps: float = 1e-3  # ε in H = XᵀX + εI
+    init_a: float = 0.99  # A = init_a·I for init.method identity
+
+
+@dataclass
 class ModelConfig:
-    type: str = "drn"  # drn | lstm | ssm
+    type: str = "drn"  # drn | lstm | ssm | ren
     certificate: str = "regional"  # regional | global | none (drn only)
     nx: int = 2
     nz: int = 20
@@ -93,6 +105,7 @@ class ModelConfig:
     hidden_size: int = 32  # lstm
     num_layers: int = 1  # lstm
     ssm: SsmConfig = field(default_factory=SsmConfig)  # ssm
+    ren: RenConfig = field(default_factory=RenConfig)  # ren (state dimension: nx)
 
 
 @dataclass
@@ -286,6 +299,14 @@ class Config:
         if self.evaluation.tail_window < 1:
             raise ValueError("evaluation.tail_window must be >= 1, got "
                              f"{self.evaluation.tail_window}")
+        if m.type == "ren":
+            if self.init.method not in ("identity", "random"):
+                raise ValueError("model.type 'ren' uses init.method 'identity' (A = "
+                                 "model.ren.init_a·I) or 'random'")
+            _choice("model.ren.activation", m.ren.activation, ("tanh", "relu"))
+            if not 0.0 < m.ren.alpha_bar <= 1.0 or m.ren.eps <= 0.0 or m.ren.nv < 1:
+                raise ValueError("need 0 < model.ren.alpha_bar <= 1, model.ren.eps > 0 and "
+                                 "model.ren.nv >= 1")
         if m.type == "ssm":
             if self.init.method != "random":
                 raise ValueError("model.type 'ssm' uses init.method 'random' (S4D-Lin)")
