@@ -196,15 +196,32 @@ def ren_simulate(m: Dict[str, Tensor], u: Tensor, x0: Optional[Tensor] = None,
     act = ACTIVATIONS.index(activation)
     batch, nx = u.shape[0], m["A"].shape[0]
     x0 = u.new_zeros(batch, nx) if x0 is None else x0.reshape(batch, nx).to(u)
+    _check((m["A"], m["B1"], m["C1"], m["D11"], m["B2"], m["D12"], u, x0))
+    if not (torch.is_grad_enabled() and any(t.requires_grad for t in (*m.values(), u, x0))):
+        return _simulate_chunked(m, u, x0, act)
     Bu = u @ m["B2"].T + m["bx"]
     Du = u @ m["D12"].T + m["bv"]
-    core = (m["A"], m["B1"], m["C1"], m["D11"], Bu, Du, x0)
-    _check(core)
-    if torch.is_grad_enabled() and any(t.requires_grad for t in core):
-        X, W = _RenRollout.apply(*core, act)
-    else:
-        X, _, W = _run_forward(*core, act)
+    X, W = _RenRollout.apply(m["A"], m["B1"], m["C1"], m["D11"], Bu, Du, x0, act)
     y = X[:, :-1] @ m["C2"].T + W @ m["D21"].T + u @ m["D22"].T + m["by"]
+    return y, X
+
+
+def _simulate_chunked(m: Dict[str, Tensor], u: Tensor, x0: Tensor, act: int,
+                      chunk: int = 2048) -> Tuple[Tensor, Tensor]:
+    """The rollout without gradients, ``chunk`` steps at a time: the (batch, N, nv) arrays exist
+    for one chunk only. In one piece, evaluating a long, padded split at nv 256 took ~5 GB."""
+    b, N, _ = u.shape
+    X = u.new_empty(b, N + 1, x0.shape[1])
+    y = u.new_empty(b, N, m["C2"].shape[0])
+    X[:, 0] = x0
+    for s in range(0, N, chunk):
+        e = min(N, s + chunk)
+        uc = u[:, s:e]
+        Bu = uc @ m["B2"].T + m["bx"]
+        Du = uc @ m["D12"].T + m["bv"]
+        Xc, _, Wc = _run_forward(m["A"], m["B1"], m["C1"], m["D11"], Bu, Du, X[:, s], act)
+        X[:, s + 1:e + 1] = Xc[:, 1:]
+        y[:, s:e] = Xc[:, :-1] @ m["C2"].T + Wc @ m["D21"].T + uc @ m["D22"].T + m["by"]
     return y, X
 
 

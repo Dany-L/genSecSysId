@@ -65,6 +65,22 @@ def test_no_grad_rollout_equals_the_grad_rollout():
     torch.testing.assert_close(X0, X1.detach(), rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("chunk", [1, 7, 50, 64])
+def test_chunked_rollout_equals_the_rollout_in_one_piece(chunk):
+    from sysid.models.ren import _simulate_chunked
+    m = _perturbed(seed=3)
+    u = torch.randn(3, 50, 2, dtype=f64)
+    x0 = torch.randn(3, m.nx, dtype=f64)
+    with torch.no_grad():
+        mats = m.matrices()
+        y0, X0 = _simulate_chunked(mats, u, x0, 0, chunk=10 ** 6)
+        y1, X1 = _simulate_chunked(mats, u, x0, 0, chunk=chunk)
+        y2, X2 = ren_simulate_reference(mats, u, x0)
+    torch.testing.assert_close(y1, y0, rtol=0, atol=1e-12)
+    torch.testing.assert_close(X1, X0, rtol=0, atol=1e-12)
+    torch.testing.assert_close(y1, y2, rtol=1e-9, atol=1e-10)
+
+
 @pytest.mark.parametrize("seed", range(5))
 def test_contraction_lmi_holds_for_any_parameters(seed):
     m = _perturbed(seed=seed)
