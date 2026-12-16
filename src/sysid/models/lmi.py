@@ -25,7 +25,7 @@ import torch
 from torch import nn
 
 from ..optimization.sdp import CertificateSolution, LurePlant
-from .drn import Certificate, FreeDRN
+from .drn import MATRICES, Certificate, DirectDRN, FreeDRN
 
 Tensor = torch.Tensor
 
@@ -102,6 +102,21 @@ class LmiDRN(FreeDRN):
     def certificate(self) -> Certificate:
         return Certificate.from_lmi(self.certificate_kind, self.P.cpu().numpy(),
                                     self.L.cpu().numpy(), abs(float(self.s)), float(self.alpha))
+
+    @torch.no_grad()
+    def copy_direct(self, model: DirectDRN) -> None:
+        """Become the model of ``model`` with its certificate (the one of Γ, not a post-processed
+        one): X = I and the multipliers Λ, H of the paper's form are P = I/s², M = Λ⁻¹/s² and
+        L = H P here. No SDP is needed, and the LMIs hold strictly because Γ's do."""
+        mats = model.matrices()
+        for k in MATRICES:
+            getattr(self, k).copy_(mats[k])
+        s2 = model.s**2
+        self.P.copy_(torch.eye(self.nx, dtype=self.P.dtype) / s2)
+        self.L.copy_(mats["H"] / s2)
+        self.la.copy_(1.0 / (mats["Lam"] * s2))
+        self.s.copy_(model.s)
+        self.tau.copy_(model.alpha_raw)
 
     # ---------------------------------------------------------------- SDP seams
 

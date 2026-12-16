@@ -444,7 +444,8 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
                    "fit/stopped_on_time_budget": float(stopped_on_time_budget),
                    "fit/stopped_on_request": float(stopped_on_request)}
     if ip is not None:
-        fit_metrics["fit/rollbacks"] = ip.rollbacks
+        fit_metrics.update({"fit/rollbacks": ip.rollbacks, "fit/repairs": ip.repairs,
+                            "fit/sdp_time": ip.sdp_time})
     if recover:
         fit_metrics["fit/recoveries"] = recoveries
     if redo:

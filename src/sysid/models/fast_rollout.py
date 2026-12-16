@@ -23,7 +23,7 @@ The recursions in x and λ are numba loops; the sums over k are single matrix pr
 where torch's clamp backward passes no gradient (v < -1, v > 1, or NaN), as in autograd.
 
 float64 on the CPU only. Without a gradient (``torch.no_grad`` or no input requiring one) only
-the states are stored, as in the reference.
+the states are stored and the time steps are processed in blocks, as in the reference.
 """
 
 from __future__ import annotations
@@ -37,6 +37,8 @@ try:
     from numba import njit
 except ImportError as exc:  # pragma: no cover - depends on the environment
     raise ImportError("train.fast_rollout needs numba (pip install \"numba==0.60.0\")") from exc
+
+from .drn import NO_GRAD_CHUNK, needs_grad, simulate_in_blocks  # noqa: E402
 
 Tensor = torch.Tensor
 
@@ -166,8 +168,10 @@ def fast_simulate(
         raise TypeError("the fast rollout (train.fast_rollout) needs float64 tensors on the CPU")
     batch, nx = u.shape[0], A.shape[0]
     x0 = u.new_zeros(batch, nx) if x0 is None else x0.reshape(batch, nx).to(u)
-    if torch.is_grad_enabled() and any(t.requires_grad for t in (A, B, B2, C, C2, D21, u, x0)):
+    if needs_grad(A, B, B2, C, C2, D21, u, x0):
         return _FastRollout.apply(A, B, B2, C, C2, D21, u, x0)
+    if u.shape[1] > NO_GRAD_CHUNK:
+        return simulate_in_blocks(fast_simulate, (A, B, B2, C, C2, D21), u, x0)
     X, _, _ = _run_forward(A, B, B2, C2, D21, u, x0, keep=False)
     with torch.no_grad():
         return X[:, :-1] @ C.T, X

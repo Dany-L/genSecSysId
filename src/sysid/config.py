@@ -255,9 +255,9 @@ class Config:
             if m.certificate == "none":
                 raise ValueError("train.method 'interior_point' needs a certificate "
                                  "(regional or global); use 'direct' for certificate 'none'")
-            if self.init.method != "identity":
+            if self.init.method not in ("identity", "esn"):
                 raise ValueError("train.method 'interior_point' starts from init.method "
-                                 "'identity' (the barrier needs a feasible start)")
+                                 "'identity' or 'esn' (the barrier needs a feasible start)")
         if t.recover_linalg and t.method != "direct":
             raise ValueError("train.recover_linalg is for train.method 'direct' (the interior-"
                              "point method has its own repair and rollback)")

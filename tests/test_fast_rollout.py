@@ -11,7 +11,7 @@ pytest.importorskip("numba")
 
 from sysid.config import config_from_dict  # noqa: E402
 from sysid.data import Split, Trajectories  # noqa: E402
-from sysid.models import DirectDRN, simulate  # noqa: E402
+from sysid.models import DirectDRN, drn, fast_rollout, simulate  # noqa: E402
 from sysid.models.drn import rollout_mode  # noqa: E402
 from sysid.models.fast_rollout import fast_simulate  # noqa: E402
 from sysid.training.trainer import check_fast_rollout, fit  # noqa: E402
@@ -192,3 +192,30 @@ def test_config_checks():
         check_fast_rollout(cfg)
     assert check_fast_rollout(config_from_dict({"train": {"fast_rollout": True}}))
     assert not check_fast_rollout(config_from_dict({}))
+
+
+@pytest.mark.parametrize("sim", [simulate, fast_simulate])
+def test_long_rollouts_without_gradients_run_in_blocks(sim, monkeypatch):
+    """Same result as in one piece, and no call sees more than NO_GRAD_CHUNK steps."""
+    g = torch.Generator().manual_seed(5)
+    mats = _random_drn(g, 3, 5, 2, 2)
+    N = 2 * drn.NO_GRAD_CHUNK + 100
+    u = torch.randn(2, N, 2, generator=g, dtype=DT)
+    x0 = torch.randn(2, 3, generator=g, dtype=DT)
+    y, X = sim(*mats, u, x0.clone().requires_grad_(True))  # with gradients: one piece
+    assert y.requires_grad
+    steps = []
+    in_blocks = drn.simulate_in_blocks
+
+    def spy(inner, *args):
+        def counted(*a):
+            steps.append(a[6].shape[1])
+            return inner(*a)
+        return in_blocks(counted, *args)
+
+    monkeypatch.setattr(drn, "simulate_in_blocks", spy)
+    monkeypatch.setattr(fast_rollout, "simulate_in_blocks", spy)
+    with torch.no_grad():
+        yb, Xb = sim(*mats, u, x0)
+    assert steps == [drn.NO_GRAD_CHUNK, drn.NO_GRAD_CHUNK, 100]
+    assert _rel(yb, y.detach()) < 1e-12 and _rel(Xb, X.detach()) < 1e-12

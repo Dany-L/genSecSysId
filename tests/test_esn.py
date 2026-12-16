@@ -1,10 +1,13 @@
 """Echo-state-network initialization."""
 
 import numpy as np
+import pytest
 import torch
 
-from sysid.data import Trajectories, masked_mse, pad
-from sysid.models import DirectDRN as DRN, FreeDRN
+from sysid.config import config_from_dict
+from sysid.data import Split, Trajectories, masked_mse, pad
+from sysid.models import DirectDRN as DRN, FreeDRN, LmiDRN, build_model
+from sysid.training import initialize
 from sysid.training.init import esn_init, ridge_readout
 
 
@@ -68,3 +71,33 @@ def test_esn_for_uncertified_model():
     model = FreeDRN(1, 1, 2, 6)
     info = esn_init(model, train, washout=10, restarts=2, seed=0)
     assert np.isfinite(info["best_mse"])
+
+
+@pytest.mark.parametrize("certificate", ["regional", "global"])
+def test_interior_point_esn_start_is_the_direct_start(certificate):
+    """Same seed: the same matrices and the same certificate, in the variables of the LMIs."""
+    none = Trajectories([], [])
+    data = {"train": Split(_data(seed=0), none),
+            "validation": Split(_data(n_traj=3, seed=1), none)}
+    models = []
+    for method in ("direct", "interior_point"):
+        cfg = config_from_dict({
+            "data": {"washout": 20}, "train": {"method": method}, "seed": 3,
+            "model": {"certificate": certificate, "nx": 4, "nz": 6, "alpha": {"init": 0.98},
+                      "s": {"init": 3.0}},
+            "init": {"method": "esn", "esn": {"restarts": 3}}})
+        model = build_model(cfg, 1, 1, 1.0)
+        rng = torch.get_rng_state()
+        initialize(model, cfg, data, None)
+        assert torch.equal(torch.get_rng_state(), rng)
+        models.append(model)
+    direct, lmi = models
+    assert isinstance(direct, DRN) and isinstance(lmi, LmiDRN)
+    a, b = direct.matrices(), lmi.matrices()
+    for k in ("A", "B", "B2", "C", "C2", "D21"):
+        assert torch.equal(a[k], b[k]), k
+    assert lmi.check_constraints()
+    ca, cb = direct.certificate(), lmi.certificate()
+    np.testing.assert_allclose(cb.X, ca.X, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(cb.H, ca.H, rtol=1e-12, atol=1e-12)
+    assert np.isclose(cb.s, ca.s) and np.isclose(cb.alpha, ca.alpha)

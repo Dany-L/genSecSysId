@@ -66,7 +66,7 @@ def test_numeric_strings_are_coerced():
     ({"train": {"monitor": "val"}}, "train.monitor"),
     ({"train": {"method": "interior_point"}, "model": {"certificate": "none"},
       "init": {"method": "identity"}}, "needs a certificate"),
-    ({"train": {"method": "interior_point"}, "init": {"method": "esn"}}, "feasible start"),
+    ({"train": {"method": "interior_point"}, "init": {"method": "random"}}, "feasible start"),
     ({"init": {"method": "identity", "identity": {"direct_s_fraction": 1.5}}},
      "direct_s_fraction"),
     ({"model": {"type": "lstm"}}, "init.method 'random'"),
