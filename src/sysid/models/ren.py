@@ -59,8 +59,8 @@ from .drn import Certificate
 
 try:
     from numba import njit
-except ImportError as exc:  # pragma: no cover - depends on the environment
-    raise ImportError("the C-REN rollout needs numba (pip install \"numba==0.60.0\")") from exc
+except ImportError:  # numba is optional: the other models and the tests work without it
+    njit = None
 
 Tensor = torch.Tensor
 
@@ -69,7 +69,16 @@ ACTIVATIONS = ("tanh", "relu")
 
 # --- compiled rollout ----------------------------------------------------------------------
 
-@njit(cache=True)
+def _require_numba() -> None:
+    if njit is None:
+        raise ImportError("the C-REN (model.type 'ren') needs numba: pip install \"numba==0.60.0\"")
+
+
+def _compiled(f):
+    return f if njit is None else njit(cache=True)(f)
+
+
+@_compiled
 def _forward(A, B1, C1, D11, Bu, Du, x0, X, V, W, act):
     """States X (b, N+1, nx), pre-activations V and activations W (b, N, q)."""
     b, N, nx = Bu.shape
@@ -102,7 +111,7 @@ def _forward(A, B1, C1, D11, Bu, Du, x0, X, V, W, act):
                 X[i, k + 1, r] = s
 
 
-@njit(cache=True)
+@_compiled
 def _backward(A, B1, C1, D11, GX, GW, V, W, Lam, NU, act):
     """Adjoint recursion: Lam = dL/dx_k (b, N+1, nx), NU = dL/dv_k (b, N, q), from the direct
     contributions GX (b, N+1, nx), GW (b, N, q) and the stored V, W."""
@@ -185,6 +194,7 @@ class _RenRollout(torch.autograd.Function):
 
 
 def _check(tensors) -> None:
+    _require_numba()
     if any(t.dtype != torch.float64 or t.device.type != "cpu" for t in tensors):
         raise TypeError("the C-REN rollout needs float64 tensors on the CPU")
 
@@ -272,6 +282,7 @@ class ContractingREN(nn.Module):
                  eps: float = 1e-3, alpha_bar: float = 1.0, init: str = "identity",
                  init_a: float = 0.99):
         super().__init__()
+        _require_numba()
         if activation not in ACTIVATIONS:
             raise ValueError(f"C-REN activation must be one of {ACTIVATIONS}, got {activation!r}")
         if init not in ("random", "identity"):

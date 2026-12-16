@@ -6,13 +6,15 @@ from pathlib import Path
 import pytest
 import torch
 
-from sysid.config import config_from_dict
-from sysid.models import ContractingREN, build_model, load_model
-from sysid.models.ren import ren_simulate, ren_simulate_reference
-from sysid.training import run
-from sysid.training.pipeline import arm
+pytest.importorskip("numba")
 
-from tests.helpers import make_lure_dataset
+from sysid.config import config_from_dict  # noqa: E402
+from sysid.models import ContractingREN, build_model, load_model  # noqa: E402
+from sysid.models.ren import ren_simulate, ren_simulate_reference  # noqa: E402
+from sysid.training import run  # noqa: E402
+from sysid.training.pipeline import arm  # noqa: E402
+
+from tests.helpers import make_lure_dataset  # noqa: E402
 
 f64 = torch.float64
 
