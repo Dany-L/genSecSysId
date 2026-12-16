@@ -1,5 +1,8 @@
 """DRN rollout, the regional certificate in closed loop, and the certificate view."""
 
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 import torch
@@ -119,3 +122,23 @@ def test_output_set_membership_including_degenerate_sets():
     C2 = np.array([[1.0, 0.0], [2.0, 0.0]])  # ny > rank: the set is a segment on y2 = 2 y1
     inside = cert.output_inside(C2, np.array([[0.5, 1.0], [0.5, 1.1], [2.0, 4.0], [0.0, 0.0]]))
     assert inside.tolist() == [True, False, False, True]
+
+
+def test_package_works_without_numba():
+    """numba is optional (train.fast_rollout and model.type 'ren' only)."""
+    code = """
+import sys
+sys.modules["numba"] = None  # as if it were not installed
+import torch, sysid.training
+from sysid.config import config_from_dict
+from sysid.models import build_model
+build_model(config_from_dict({}), 1, 1, 1.0)(torch.zeros(1, 5, 1, dtype=torch.float64))
+try:
+    build_model(config_from_dict({"model": {"type": "ren"}, "init": {"method": "identity"}}), 1, 1, 1.0)
+except ImportError as exc:
+    assert "numba" in str(exc)
+else:
+    raise AssertionError("the C-REN must ask for numba")
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr

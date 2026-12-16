@@ -27,6 +27,7 @@ parametrization has X = I (E is the unit ball), the interior-point model X = P‚Å
 | unconstrained | `model.certificate: none` | free matrices, plain Adam |
 | LSTM | `model.type: lstm` | plain Adam |
 | S4D (deep diagonal state-space model) | `model.type: ssm`, options `model.ssm.*` | plain Adam |
+| C-REN (contracting REN, globally stable) | `model.type: ren`, options `model.ren.*` | plain Adam, contracting for every parameter value; needs numba |
 
 The interior-point method is the algorithm of the best regional Duffing model so far
 (run `3915a97b4fcd4c91a8101da09ccba3ce`, duffing-soft-12); `configs/duffing_interior_point.yaml`
