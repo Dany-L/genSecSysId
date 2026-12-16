@@ -72,6 +72,11 @@ min  L_conv + w_div · L_div + penalty
 `train.monitor` (`conv` or `total`) picks the validation quantity for the learning-rate
 schedule and the best checkpoint.
 
+ReDo (direct parametrization, off by default): a dead-zone channel that stays in the dead band
+on the training data has zero output and zero gradient. With `train.redo_dormant_frac: 1.0`
+these channels get new input weights and zero output weights every `train.redo_every` epochs;
+the output on the training data and the certificate are kept (`sysid.training.redo`).
+
 ## Usage
 
 ```bash
@@ -111,7 +116,9 @@ Per epoch (step 0 = before training for `val/*`):
 End of training: `fit/{best_epoch, epochs, train_time, epoch_time, skipped_steps}`, for the
 interior point `fit/rollbacks`, and for both regional arms `fit/s_trained` (s before the
 post-training MaxS; `certificate/s` is the one after it) and `fit/s_gain` (s after / s
-before: 1 if the trained certificate was already the largest one MaxS finds).
+before: 1 if the trained certificate was already the largest one MaxS finds). With ReDo
+`fit/redo_{redrawn, failed}` (channels, summed over the checks) and `fit/redo_dormant_share`
+(last check, −1: never checked).
 
 Evaluation (`<cat>` = `id` or `ood`):
 
