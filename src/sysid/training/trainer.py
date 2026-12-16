@@ -14,7 +14,8 @@ checkpoint (``train.monitor``), which is restored at the end. With MLflow on,
 
 Optional, all off by default: ``train.max_time_sec`` and ``train.stop_file`` end training
 early (after an epoch, keeping the best checkpoint); ``train.recover_linalg`` rolls a failed
-step back instead of aborting the run (direct method).
+step back instead of aborting the run (direct method); ``train.redo_dormant_frac`` re-draws
+dead-zone channels that never leave the dead band (:mod:`sysid.training.redo`, direct method).
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from ..models.drn import rollout_mode
 from .interior_point import InteriorPoint
 from .measures import input_size, output_size, penalty
 from .progress import Progress
+from .redo import redraw_dormant
 
 logger = logging.getLogger(__name__)
 Tensor = torch.Tensor
@@ -215,6 +217,9 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
     stopped_on_time_budget = stopped_on_request = False
     sizes_penalized = isinstance(model, DirectDRN) and bool(
         cfg.regularization.input.weight or cfg.regularization.output.weight)
+    redo = tc.redo_dormant_frac > 0 and isinstance(model, DirectDRN)
+    g_redo = torch.Generator().manual_seed(cfg.seed + 7919)  # keeps the minibatch order of g
+    redo_redrawn, redo_failed, redo_share = 0, 0, -1.0  # share -1: not checked yet
     names = list(dc.outputs)
     progress = None
     if tc.progress_figures and getattr(tracker, "enabled", False):
@@ -417,6 +422,17 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
             logger.info("stop file %s found at epoch %d (best %d)", tc.stop_file, epoch,
                         best_epoch)
             break
+        if redo and epoch % tc.redo_every == 0 and epoch < tc.epochs:
+            info = redraw_dormant(model, U, Y, washout, tc.redo_dormant_frac, g_redo,
+                                  pad(train.div, device=device) if use_div else None)
+            redo_redrawn += info["redrawn"]
+            redo_failed += info["failed"]
+            redo_share = info["dormant_share"]
+            if info["redrawn"]:
+                opt.state.clear()  # θ̂ is another preimage of Γ now: Adam's moments are stale
+            if tracker:
+                tracker.metrics({"train/redo_dormant_share": info["dormant_share"],
+                                 "train/redo_redrawn": info["redrawn"]}, step=epoch)
 
     model.load_state_dict(best_state)
     if progress:
@@ -431,5 +447,8 @@ def _fit(model, cfg: Config, train: Split, val: Split, tracker: Optional[Tracker
         fit_metrics["fit/rollbacks"] = ip.rollbacks
     if recover:
         fit_metrics["fit/recoveries"] = recoveries
+    if redo:
+        fit_metrics.update({"fit/redo_redrawn": redo_redrawn, "fit/redo_failed": redo_failed,
+                            "fit/redo_dormant_share": redo_share})
     return {"best_epoch": best_epoch, "best_monitor": best_obj, "history": history,
             "fit": fit_metrics, "interior_point": ip}

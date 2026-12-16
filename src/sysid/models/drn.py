@@ -323,7 +323,8 @@ class DirectDRN(DRN):
         Γ needs X = I, so the state is transformed first: x̃ = T x with TᵀT = X gives
         (TAT⁻¹, TB, TB2, CT⁻¹, C2T⁻¹, D21) and HT⁻¹, the same input-output map with the unit
         ball as invariant set. Then θ̂ = Γ⁻¹ (:func:`gamma_inverse`). Returns the largest
-        deviation of Γ(θ̂) from the transformed matrices, relative to their size.
+        deviation of Γ(θ̂) from the transformed matrices, per matrix relative to its largest
+        entry (absolute for a zero matrix, e.g. B2 = 0).
         """
         like = dict(dtype=torch.float64, device=self.C.device)
         X, Lam, H = (torch.as_tensor(v, **like) for v in (X, Lam, H))
@@ -341,8 +342,9 @@ class DirectDRN(DRN):
         self.C.copy_(m["C"] @ T_inv)
         self.drop_post_processing()
         got = self._gamma()
-        return max(float((got[k] - v).abs().max() / v.abs().max().clamp_min(1e-300))
-                   for k, v in target.items() if v.numel())
+        errors = [(got[k] - v).abs().max() / (v.abs().max() if v.any() else 1.0)
+                  for k, v in target.items() if v.numel()]
+        return float(torch.stack(errors).max())  # NaN if any error is NaN
 
     @property
     def post_processed(self) -> bool:

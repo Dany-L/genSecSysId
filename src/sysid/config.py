@@ -193,6 +193,15 @@ class TrainConfig:
     # rounding; 10-40x faster for small DRNs). The evaluation after training always uses the
     # reference rollout. Off keeps the reference everywhere.
     fast_rollout: bool = False
+    # ReDo (sysid.training.redo), DirectDRN only, off at 0: every redo_every epochs, re-draw the
+    # dead-zone channels whose input v_i lies in the dead band [-1, 1] on at least this share of
+    # the training samples. Their output and their gradients are zero there, so they cannot
+    # recover on their own. The certificate is kept, and at 1.0 also the output on the training
+    # data; below 1.0 channels that are rarely active are reset as well, which can raise the
+    # loss. Not checked after the last epoch: redo_every must be smaller than epochs. Logs
+    # fit/redo_redrawn, fit/redo_failed and fit/redo_dormant_share (last check).
+    redo_dormant_frac: float = 0.0
+    redo_every: int = 100
 
 
 @dataclass
@@ -256,6 +265,13 @@ class Config:
             raise ValueError(f"train.max_time_sec must be >= 0, got {t.max_time_sec}")
         if t.fast_rollout and m.type != "drn":
             raise ValueError(f"train.fast_rollout is for model.type 'drn', not {m.type!r}")
+        if not 0.0 <= t.redo_dormant_frac <= 1.0 or t.redo_every < 1:
+            raise ValueError("need 0 <= train.redo_dormant_frac <= 1 and train.redo_every >= 1, "
+                             f"got {t.redo_dormant_frac} and {t.redo_every}")
+        if t.redo_dormant_frac > 0 and (m.type != "drn" or m.certificate == "none"
+                                        or t.method != "direct"):
+            raise ValueError("train.redo_dormant_frac is for the DirectDRN (model.type 'drn' "
+                             "with a certificate, train.method 'direct')")
         # (the CPU requirement is checked when training starts: a saved config is validated
         # again on reload, e.g. for an evaluation on another device)
         if not 0.0 < self.init.identity.direct_s_fraction <= 1.0:
