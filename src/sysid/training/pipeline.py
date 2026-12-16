@@ -46,12 +46,23 @@ def initialize(model, cfg: Config, data: Dict[str, Split], normalizer: Normalize
                                "method needs a feasible start (enable init.identity.bootstrap)")
         return info
     if method == "esn":
-        if not isinstance(model, (DirectDRN, FreeDRN)) or isinstance(model, LmiDRN):
-            raise ValueError("init.method 'esn' applies to the direct parametrization and "
-                             "the unconstrained DRN")
+        if not isinstance(model, (DirectDRN, FreeDRN)):
+            raise ValueError("init.method 'esn' needs a DRN")
+        start = model
+        if isinstance(model, LmiDRN):  # the start of the direct method with the same seed
+            with torch.random.fork_rng(devices=[]):
+                start = DirectDRN(model.nu, model.ny, model.nx, model.nz,
+                                  model.certificate_kind, alpha=float(model.alpha),
+                                  s=float(model.s), eps=cfg.model.eps)
+            start.fast_rollout = model.fast_rollout
         e = cfg.init.esn
-        info = esn_init(model, data["train"].conv, cfg.data.washout, data["validation"].conv,
+        info = esn_init(start, data["train"].conv, cfg.data.washout, data["validation"].conv,
                         e.restarts, e.ridge, e.scale, cfg.seed)
+        if start is not model:
+            model.copy_direct(start)
+            if not model.check_constraints():
+                raise RuntimeError("the certificate of the ESN start fails the LMI check of the "
+                                   "interior-point method (too close to the boundary)")
         return {"method": "esn", **info}
     if isinstance(model, (DirectDRN, FreeDRN)) and not isinstance(model, LmiDRN):
         model.sample_free_parameters(scale=0.1)

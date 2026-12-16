@@ -176,3 +176,34 @@ def test_feasibility_sdp_matches_lmi_check(tmp_path):
     expected = (u**2).sum(-1) - s**2 + alpha**2 * torch.einsum(
         "bti,ij,btj->bt", x, torch.as_tensor(P_inv), x)
     torch.testing.assert_close(cert.margin(u, x), expected, rtol=1e-12, atol=1e-12)
+
+
+def test_esn_start_trains_where_the_identity_start_is_infeasible(tmp_path):
+    """nx 4: the companion matrix of the identity start is unstable."""
+    cfg, data, norm, _ = _setup(make_lure_dataset(tmp_path / "ds"))
+    d = cfg.to_dict()
+    d["model"].update(nx=4, nz=6)
+    cfg = config_from_dict(d)
+    seed_everything(cfg.seed)
+    with pytest.raises(RuntimeError, match="Initialization failed"):
+        initialize(build_model(cfg, 1, 1, 1.0), cfg, data, norm)
+
+    d["init"] = {"method": "esn", "esn": {"restarts": 3}}
+    cfg = config_from_dict(d)
+    model = build_model(cfg, 1, 1, 1.0)
+    initialize(model, cfg, data, norm)
+    fit_metrics = fit(model, cfg, data["train"], data["validation"])["fit"]
+    assert model.check_constraints()
+    assert fit_metrics["fit/repairs"] >= 0 and fit_metrics["fit/sdp_time"] >= 0.0
+
+
+def test_repairs_and_their_time_are_counted(tmp_path):
+    cfg, data, norm, model = _setup(make_lure_dataset(tmp_path / "ds"))
+    initialize(model, cfg, data, norm)
+    ip = InteriorPoint(model, cfg.train.interior_point, torch.zeros(1, 5, 1))
+    opt = torch.optim.SGD([model.P], lr=1.0)
+    model.P.grad = 2.0 * model.P.detach()  # the step makes P negative definite
+    ip.step(opt)
+    assert (ip.repairs, ip.rollbacks) == (1, 0) and model.check_constraints()
+    m = ip.metrics()
+    assert m["ip/repairs"] == 1 and m["ip/sdp_time"] > 0.0

@@ -22,7 +22,7 @@ parametrization has X = I (E is the unit ball), the interior-point model X = P�
 | arm | config | training |
 |---|---|---|
 | regional, direct parametrization | `model.certificate: regional`, `train.method: direct` | (A, B, B2, C2, D21) = Γ(θ̂) satisfies the certificate for every θ̂ (X = I); plain Adam; ESN initialization, or the interior-point initialization mapped through Γ⁻¹ (`init.method: identity`); post-training MaxS |
-| regional, interior point | `model.certificate: regional`, `train.method: interior_point` | free matrices and certificate variables (P, L, Λ, s, α); log-det barrier, repair / rollback, MaxS when the data breaches the input condition; identity initialization with the D21 bootstrap; post-training MaxS |
+| regional, interior point | `model.certificate: regional`, `train.method: interior_point` | free matrices and certificate variables (P, L, Λ, s, α); log-det barrier, repair / rollback, MaxS when the data breaches the input condition; identity initialization with the D21 bootstrap, or the ESN start of the direct method (`init.method: esn`); post-training MaxS |
 | global (baseline) | `model.certificate: global` | H = 0, the standard sector condition; either method |
 | unconstrained | `model.certificate: none` | free matrices, plain Adam |
 | LSTM | `model.type: lstm` | plain Adam |
@@ -41,6 +41,11 @@ this certificate has X = I, and θ̂ = Γ⁻¹(A, B, B2, C2, D21) (`sysid.models
 Γ is surjective, not injective, so this is one preimage). The fraction keeps the start away
 from the boundary, where z = h/√(1 − ‖h‖²) blows up. The identity A has ρ(A) close to 1, so
 it needs `model.alpha.init: 0.9999` as the interior-point config.
+
+**ESN start of the interior-point method.** The barrier needs a feasible start, and for nx ≥ 3
+the identity draw is usually unstable. `init.method: esn` with `train.method: interior_point`
+takes the start of the direct method instead: the same matrices for the same seed, with the
+certificate of Γ rewritten as (P, L, Λ, s). Both methods then start from the same model.
 
 **Post-processing.** Training ends with *a* certificate, not necessarily the largest one for
 the trained matrices: the barrier only ever pushes s down, and the direct parametrization
@@ -106,10 +111,10 @@ Per epoch (step 0 = before training for `val/*`):
 | `train/loss`, `train/loss_div`, `train/lr` | converging / diverging training loss, learning rate |
 | `train/size_penalty` | direct parametrization with size regularization |
 | `val/loss`, `val/loss_div`, `val/loss_div_rel`, `val/monitor` | validation (full trajectories); `monitor` picks the LR schedule and the best checkpoint |
-| `ip/barrier`, `ip/barrier_weight`, `ip/rollbacks`, `ip/max_s_solves`, `ip/input_margin` | interior point: weighted barrier, its weight, rollbacks this epoch, MaxS solves so far, max cₖ on the training data (> 0 triggers MaxS) |
+| `ip/barrier`, `ip/barrier_weight`, `ip/rollbacks`, `ip/repairs`, `ip/max_s_solves`, `ip/sdp_time`, `ip/input_margin` | interior point: weighted barrier, its weight, rollbacks this epoch, repairs, MaxS solves and seconds in SDPs so far, max cₖ on the training data (> 0 triggers MaxS) |
 
 End of training: `fit/{best_epoch, epochs, train_time, epoch_time, skipped_steps}`, for the
-interior point `fit/rollbacks`, and for both regional arms `fit/s_trained` (s before the
+interior point `fit/{rollbacks, repairs, sdp_time}`, and for both regional arms `fit/s_trained` (s before the
 post-training MaxS; `certificate/s` is the one after it) and `fit/s_gain` (s after / s
 before: 1 if the trained certificate was already the largest one MaxS finds).
 

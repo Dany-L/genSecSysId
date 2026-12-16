@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, Iterator, Optional, Tuple, Union
+from typing import Callable, Dict, Iterator, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -30,11 +30,33 @@ from .parametrization import free_parameter_shapes, gamma, gamma_inverse
 
 Tensor = torch.Tensor
 MATRICES = ("A", "B", "B2", "C", "C2", "D21")
+NO_GRAD_CHUNK = 2048  # time steps per block of a rollout without gradients
 
 
 def dzn(v: Tensor) -> Tensor:
     """Deadzone: 0 on [-1, 1], v - 1 above, v + 1 below."""
     return v - v.clamp(-1.0, 1.0)
+
+
+def needs_grad(*tensors: Tensor) -> bool:
+    return torch.is_grad_enabled() and any(t.requires_grad for t in tensors)
+
+
+@torch.no_grad()
+def simulate_in_blocks(sim: Callable, mats: Sequence[Tensor], u: Tensor, x0: Tensor
+                       ) -> Tuple[Tensor, Tensor]:
+    """``sim(*mats, u, x0)`` without gradients, ``NO_GRAD_CHUNK`` time steps at a time.
+
+    A rollout holds D21 u, (batch, N, nz), which for long records and many channels is by far
+    its largest array (F16, nz 724: 3.8 GB). Here it exists for one block only."""
+    batch, N, _ = u.shape
+    y = u.new_empty(batch, N, mats[3].shape[0])
+    X = u.new_empty(batch, N + 1, mats[0].shape[0])
+    X[:, 0] = x0
+    for k in range(0, N, NO_GRAD_CHUNK):
+        end = min(k + NO_GRAD_CHUNK, N)
+        y[:, k:end], X[:, k:end + 1] = sim(*mats, u[:, k:end], X[:, k])
+    return y, X
 
 
 def simulate(
@@ -49,10 +71,14 @@ def simulate(
 
     Returns:
         y (batch, N, ny) with y_k = C x_k, and the states x_0..x_N (batch, N + 1, nx).
+
+    Long rollouts without gradients run in blocks (:func:`simulate_in_blocks`).
     """
     batch, N, _ = u.shape
     nx = A.shape[0]
     x = u.new_zeros(batch, nx) if x0 is None else x0.reshape(batch, nx).to(u)
+    if N > NO_GRAD_CHUNK and not needs_grad(A, B, B2, C, C2, D21, u, x):
+        return simulate_in_blocks(simulate, (A, B, B2, C, C2, D21), u, x)
     # unbind once: indexing [:, k] inside the loop would make every step's backward
     # allocate a full-size gradient, i.e. O(N²) time.
     Bu = (u @ B.T).unbind(1)

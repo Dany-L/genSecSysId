@@ -22,12 +22,16 @@ and per epoch:
 After training, MaxS without floor sets the largest regional certificate of the final θ
 (:func:`sysid.training.maximize_certificate`, shared with the direct parametrization). This
 is the algorithm of the reference regional model (duffing-soft-12, run 3915a97b).
+
+Most of the time goes into the SDPs (repair, MaxS), which grow much faster with the model size
+than the gradient step. Their number and time are logged.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import time
 from typing import Dict
 
 import torch
@@ -46,8 +50,9 @@ class InteriorPoint:
         self.weight = cfg.barrier_weight
         u_max_sq = float((U**2).sum(-1).max())
         self.s_floor = math.sqrt(u_max_sq) if u_max_sq > 0 else None
-        self.rollbacks = self.free_s_repairs = 0
+        self.rollbacks = self.repairs = self.free_s_repairs = 0
         self.max_s_solves = self.max_s_unrepaired = 0
+        self.sdp_time = 0.0  # seconds in repair (also failed ones) and MaxS
         self.epoch_rollbacks = self.epoch_steps = 0
 
     # ---------------------------------------------------------------- per step
@@ -63,10 +68,13 @@ class InteriorPoint:
         self.epoch_steps += 1
         if self.model.check_constraints():
             return
+        t0 = time.time()
         how = self.model.repair()
-        if how == "free_s":
-            self.free_s_repairs += 1
-        elif how is None:
+        self.sdp_time += time.time() - t0
+        if how is not None:
+            self.repairs += 1
+            self.free_s_repairs += how == "free_s"
+        else:
             with torch.no_grad():
                 for p, v in zip(params, saved):
                     p.copy_(v)
@@ -96,7 +104,9 @@ class InteriorPoint:
         out["ip/input_margin"] = c_max
         if c_max > 0:
             s_before = float(self.model.s)
+            t0 = time.time()
             sol = self.model.maximize_s(s_min=self.s_floor)
+            self.sdp_time += time.time() - t0
             if sol is None:
                 logger.warning("MaxS triggered (max c = %.4g) but infeasible under the input "
                                "floor s >= %.4g; s unchanged", c_max, self.s_floor or 0.0)
@@ -123,8 +133,10 @@ class InteriorPoint:
         return self.cfg.min_barrier_weight > 0 and self.weight <= self.cfg.min_barrier_weight
 
     def metrics(self) -> Dict[str, float]:
-        """Per-epoch ``ip/*`` metrics (rollbacks this epoch, cumulative MaxS solves)."""
-        out = {"ip/barrier_weight": self.weight, "ip/rollbacks": self.epoch_rollbacks}
+        """Per-epoch ``ip/*`` metrics (rollbacks this epoch; repairs, MaxS solves and SDP time
+        since the start)."""
+        out = {"ip/barrier_weight": self.weight, "ip/rollbacks": self.epoch_rollbacks,
+               "ip/repairs": self.repairs, "ip/sdp_time": self.sdp_time}
         if self.model.regional:
             out["ip/max_s_solves"] = self.max_s_solves
         return out
